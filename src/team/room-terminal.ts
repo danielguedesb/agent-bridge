@@ -25,13 +25,13 @@ export class RoomTerminal {
   private session!: Session;
 
   constructor(private room: RoomView, session: Session, private back: (pending?: Buffer) => void,
-              private confirmExit: () => void) {
+              private openCloseMenu: () => void) {
     this.open(session);
   }
 
   get selected() { return this.session.id; }
 
-  // Restore this exact terminal and zoom level after the exit prompt.
+  // Restore this exact terminal and zoom level after cancelling the close menu.
   reconnect(sendCtrlQ: boolean) {
     this.open(this.session);
     if (sendCtrlQ) this.socket?.write("\x11");
@@ -163,7 +163,7 @@ export class RoomTerminal {
   private keys(bytes: Buffer) {
     const key = bytes.toString("latin1");
     if (key === "\x11\x11") return this.socket?.write("\x11");
-    if (key === "\x11") return this.confirmExit();
+    if (key === "\x11") return this.openCloseMenu();
     if (key === "\x07\x07") return this.socket?.write("\x07");
     // The first dashboard keystroke can arrive in the same read as Ctrl+G.
     if (bytes[0] === 7 && bytes[1] !== 7) return this.back(bytes.subarray(1));

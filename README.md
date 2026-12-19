@@ -26,9 +26,12 @@ Press **N** to create a room or **R** to [rename one](docs/LOCAL-ROOMS.md#rename
 
 Click a sidebar name or press **Ctrl+S** for the next agent and **Ctrl+A** for the previous one. In full screen (**F7**) or with one interactive agent, both keys go to the client. Click **←** or press **Ctrl+G** to return to the dashboard.
 
-On the dashboard, **?** shows shortcuts, **Q** detaches and **X** stops one agent. From the dashboard or an agent, press **Ctrl+Q**, then **Enter**, to [stop the room and exit](docs/LOCAL-ROOMS.md#detach-or-stop).
+On the dashboard, **?** shows shortcuts and **X** stops one agent.
 
-Click **×** beside a room or project to [close it](docs/LOCAL-ROOMS.md#close-or-forget), or press **C** for the selected room and **Shift+C** for its project. Confirm with **Enter** to stop managed agents and hide the rooms. Reopen one with `abg start --room NAME`.
+- **Q Detach** exits the dashboard and leaves agents running.
+- **C Close…** opens the [close menu](docs/LOCAL-ROOMS.md#close-or-forget). Choose **Room**, **Project** or **All** and press **Enter** to stop managed agents and hide those rooms. The dashboard stays open.
+
+**Ctrl+Q** opens the same menu from inside an agent. Click **×** beside a room or project to preselect it.
 
 ```bash
 abg start --room tests claude codex agy  # Save a new room automatically

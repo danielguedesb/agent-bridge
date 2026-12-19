@@ -184,18 +184,20 @@ done
       if (split) await Bun.sleep(60);
       tty.write("M\x1b[<0" + point + "m");
     }
-    async function requestExit() {
-      tty.write("\x11");
-      await visible("Esc Cancel");
-      const current = lines().join("\n");
-      expect(current).toContain("Stop");
-      expect(current).toContain("exit");
-    }
-    async function requestRemoval(key: "c" | "C" | "\x1b[3~") {
+    async function requestClose(key: "c" | "C" | "\x11" = "\x11") {
       tty.write(key);
+      await visible("› Room");
+      await visible("Close…");
+      await visible("Project");
+      await visible("All");
       await visible("Esc Cancel");
       await visible("Enter Confirm");
-      await visible(key === "c" ? "Close room" : key === "C" ? "Close project" : "Forget room");
+    }
+    async function requestForget() {
+      tty.write("\x1b[3~");
+      await visible("Forget room?");
+      await visible("Esc Cancel");
+      await visible("Enter Confirm");
     }
     async function detach() {
       tty.write("Q");
@@ -206,7 +208,7 @@ done
       tty.close();
       screen.dispose();
     }
-    return { rows, lines, tty, visible, click, requestExit, requestRemoval, exited: view.exited, detach, dispose };
+    return { rows, lines, tty, visible, click, requestClose, requestForget, detach, dispose };
   }
 
   function stubRawProbe() {
@@ -217,7 +219,7 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
 `, { mode: 0o700 });
   }
 
-  test("Ctrl+Q waits for only the selected room to stop, exits and allows exact resume", async () => {
+  test("Ctrl+Q closes just the selected room, stays on the dashboard and allows exact resume", async () => {
     stubInteractiveClients("trap 'sleep 0.2; : > \"$HOME/claude.stopped\"; exit' TERM");
     await command("start", "probe", "--detach");
     const main = listWorkspaces(root)[0];
@@ -232,22 +234,25 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
     expect(args).toContain("--session-id");
     const id = args[args.indexOf("--session-id") + 1];
     transcript(".claude", "projects", encodeClaudeProjectDir(cwd), id + ".jsonl");
-    const { visible, tty, requestExit, exited, dispose } = attachDashboard();
+    const { visible, tty, requestClose, detach, dispose } = attachDashboard();
     try {
       await visible("/ main");
       tty.write("\x1b[C");
       await visible("/ tests");
-      await requestExit();
+      await requestClose();
       tty.write("\x1b");
       await visible("Q Detach");
       await visible("/ tests");
       expect(sessions(selected.dir)).toEqual(original);
-      await requestExit();
+      await requestClose();
+      await visible("2 managed agents");
       tty.write("\r");
-      expect(await exited).toBe(0);
+      await visible("/ main");
+      expect(listWorkspaces(root).find(r => r.dir === selected.dir)?.closed).toBeTrue();
       expect(existsSync(join(dir, "claude.stopped"))).toBeTrue();
       expect(sessions(selected.dir)).toHaveLength(0);
       expect(sessions(main.dir)).toEqual(other);
+      await detach();
     } finally { dispose(); }
     rmSync(join(dir, "claude.starts"));
     expect(names(JSON.parse(await start()))).toEqual(["claude", "probe"]);
@@ -257,11 +262,11 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
 
   test("Ctrl+Q can be cancelled from help and from a partially entered room name", async () => {
     await command("start", "probe", "--detach");
-    const { click, visible, tty, requestExit, detach, dispose } = attachDashboard();
+    const { click, visible, tty, requestClose, detach, dispose } = attachDashboard();
     try {
       await click("? Help");
       await visible("Close shortcuts");
-      await requestExit();
+      await requestClose();
       await click("Esc Cancel");
       await visible("Close shortcuts");
       tty.write("?");
@@ -269,8 +274,8 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
       await visible("New room name");
       tty.write("unfinished");
       await visible("unfinished▌");
-      tty.write("\x11");
-      await visible("Stop 1 managed agent");
+      await requestClose();
+      await visible("1 managed agent");
       tty.write("\x1b");
       await visible("unfinished▌");
       tty.write("\x1b");
@@ -283,11 +288,11 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
   test("Ctrl+Q rejects a changed roster until the operator reconfirms from an agent", async () => {
     await command("start", "probe", "--detach");
     const room = listWorkspaces(root)[0];
-    const { click, visible, tty, requestExit, exited, dispose } = attachDashboard();
+    const { click, visible, tty, requestClose, detach, dispose } = attachDashboard();
     try {
       await visible("/ main");
-      await requestExit();
-      await visible("Stop 1 managed agent");
+      await requestClose();
+      await visible("1 managed agent");
       await command("add", "probe", "--detach");
       const current = sessions(room.dir);
       expect(current).toHaveLength(2);
@@ -298,11 +303,12 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
       await visible("› probe-2");
       await click("Enter Open");
       await visible("ready-probe-2");
-      await requestExit();
-      await visible("Stop 2 managed agents");
+      await requestClose();
+      await visible("2 managed agents");
       tty.write("\r");
-      expect(await exited).toBe(0);
+      await visible("No open rooms.");
       expect(sessions(room.dir)).toHaveLength(0);
+      await detach();
     } finally { dispose(); }
   }, 15000);
 
@@ -326,34 +332,59 @@ wait
     await command("start", "probe", "probe", "--detach");
     const room = listWorkspaces(root)[0];
     const original = sessions(room.dir);
-    const { click, visible, tty, lines, requestExit, detach, dispose } = attachDashboard();
+    const { click, visible, tty, lines, requestClose, detach, dispose } = attachDashboard();
     const fullScreen = () => waitFor(() => lines().includes("ready-probe-2!"), "full-screen probe-2");
     try {
       await click("probe-2");
       await visible("› probe-2");
       await click("Enter Open");
       await visible("ready-probe-2!");
-      await requestExit();
+      await requestClose();
       tty.write("\x1b");
       await visible("ready-probe-2!");
       await visible("Ctrl+G");
       tty.write("\x1b[18~");
       await fullScreen();
-      await requestExit();
+      await requestClose();
       tty.write("\x1b");
       await fullScreen();
       const capture = join(dir, "probe-2.input");
       expect(readFileSync(capture, "utf8")).toBe("");
-      await requestExit();
+      await requestClose();
       tty.write("\x11");
       await fullScreen();
-      tty.write("z");
-      await waitFor(() => readFileSync(capture, "utf8") === "\x11z", "one native Ctrl+Q followed by input");
+      tty.write("cCQ");
+      await waitFor(() => readFileSync(capture, "utf8") === "\x11cCQ", "one native Ctrl+Q followed by printable shortcuts");
       tty.write("\x07");
       await visible("Q Detach");
       await detach();
       expect(sessions(room.dir)).toEqual(original);
     } finally { dispose(); }
+  }, 15000);
+
+  test("Ctrl+Q inside an agent refreshes the other rooms and reports unreadable state on the dashboard", async () => {
+    await command("start", "probe", "--detach");
+    const view = attachDashboard();
+    try {
+      await view.click("Enter Open");
+      await view.visible("ready-probe");
+      await command("team", "--room", "second", "goal", "Review the changes");
+      await view.requestClose();
+      await view.visible("2 rooms");
+      await view.click("Esc Cancel");
+      await view.visible("ready-probe");
+      const second = listWorkspaces(root).find(r => r.name === "second")!;
+      const metadata = join(second.dir, "workspace.json");
+      const original = readFileSync(metadata);
+      try {
+        writeFileSync(metadata, "{");
+        view.tty.write("\x11");
+        await view.visible("Cannot read workspace metadata");
+        await view.visible("Q Detach");
+      } finally { writeFileSync(metadata, original); }
+      await view.detach();
+      expect(names(JSON.parse(await command("team")))).toEqual(["probe"]);
+    } finally { view.dispose(); }
   }, 15000);
 
   test("X stops only the selected agent and Q detaches from its running peer", async () => {
@@ -495,12 +526,12 @@ wait
       await observer.visible("    review");
       await view.click("    review");
       await view.visible("/ review");
-      await view.requestRemoval("c");
+      await view.requestClose("c");
       view.tty.write("\x1b");
       await view.visible("Q Detach");
       await view.visible("/ review");
       expect(sessions(review.dir)).toEqual(agents);
-      await view.requestRemoval("c");
+      await view.requestClose("c");
       view.tty.write("\r");
       await view.visible("/ main");
       await waitFor(() => !observer.lines().some(l => l.includes("    review")), "room hidden in second dashboard");
@@ -532,7 +563,7 @@ wait
     } finally { view.dispose(); observer.dispose(); }
   }, 20000);
 
-  test("Shift+C closes the selected project and reopening one room leaves its sibling hidden", async () => {
+  test("C opens on Room, arrows select Project, and reopening one room leaves its sibling hidden", async () => {
     await command("start", "probe", "--detach");
     await command("start", "--room", "review", "probe", "--detach");
     const project = listWorkspaces(root);
@@ -550,11 +581,17 @@ wait
     try {
       await view.visible("/ main");
       await view.visible("    review");
-      await view.requestRemoval("C");
+      await view.requestClose("C");
+      await view.visible("1 managed agent");
+      view.tty.write("\x1b[B");
+      await view.visible("› Project");
+      await view.visible("2 managed agents");
       await view.click("Esc Cancel");
       await view.visible("Q Detach");
       expect(project.map(room => sessions(room.dir))).toEqual(agents);
-      await view.requestRemoval("C");
+      await view.requestClose("C");
+      view.tty.write("\x1b[B");
+      await view.visible("› Project");
       view.tty.write("\r");
       await view.visible("/ untouched");
       for (const room of project) expect(sessions(room.dir)).toHaveLength(0);
@@ -573,6 +610,49 @@ wait
     } finally { reopened.dispose(); }
   }, 20000);
 
+  test("Close All from the footer checks every roster before it stops rooms across projects", async () => {
+    await command("start", "probe", "--detach");
+    const other = join(dir, "other");
+    mkdirSync(other);
+    const inOtherProject = (...args: string[]) => execFileSync(process.execPath, [cli, ...args, "--detach"], {
+      cwd: other, env, stdio: "pipe",
+    });
+    inOtherProject("start", "probe");
+    const rooms = listWorkspaces(root);
+    expect(rooms).toHaveLength(2);
+    const view = attachDashboard();
+    try {
+      await view.visible("Q Detach");
+      await view.click("C Close…");
+      await view.visible("› Room");
+      await view.click("All");
+      await view.visible("› All");
+      await view.visible("2 managed agents");
+      inOtherProject("add", "probe");
+      const active = rooms.map(room => sessions(room.dir));
+      const lineups = rooms.map(savedTeam);
+      await view.click("Enter Confirm");
+      await view.visible("The room changed");
+      expect(rooms.map(room => sessions(room.dir))).toEqual(active);
+      expect(listWorkspaces(root)).toEqual(rooms);
+      await view.click("C Close…");
+      await view.visible("› Room");
+      view.tty.write("\x1b[B\x1b[B");
+      await view.visible("› All");
+      await view.visible("3 managed agents");
+      view.tty.write("\x1b[A");
+      await view.visible("› Project");
+      await view.click("All");
+      await view.visible("› All");
+      await view.click("Enter Confirm");
+      await view.visible("No open rooms.");
+      expect(listWorkspaces(root)).toEqual(rooms.map(room => ({ ...room, closed: true })));
+      for (const room of rooms) expect(sessions(room.dir)).toHaveLength(0);
+      expect(rooms.map(savedTeam)).toEqual(lineups);
+      await view.detach();
+    } finally { view.dispose(); }
+  }, 20000);
+
   test("sidebar close buttons target the right scope and a changed roster cancels the entire project close", async () => {
     await command("start", "probe", "--detach");
     await command("start", "--room", "tests", "probe", "--detach");
@@ -581,11 +661,11 @@ wait
     try {
       await view.visible("/ main");
       await view.click("1 ×", false, 2);
-      await view.visible("Close room?");
+      await view.visible("› Room");
       await view.click("Esc Cancel");
       await view.visible("/ main");
       await view.click("×");
-      await view.visible("Close project?");
+      await view.visible("› Project");
       await view.visible("2 rooms");
       await command("add", "--room", "tests", "probe", "--detach");
       const active = rooms.map(room => sessions(room.dir));
@@ -603,15 +683,15 @@ wait
     await command("start", "probe", "--detach");
     const [room] = listWorkspaces(root);
     const agents = sessions(room.dir);
-    const { visible, requestRemoval, tty, detach, dispose } = attachDashboard();
+    const { visible, requestForget, tty, detach, dispose } = attachDashboard();
     try {
       await visible("/ main");
-      await requestRemoval("\x1b[3~");
+      await requestForget();
       tty.write("\x1b");
       await visible("Q Detach");
       expect(listWorkspaces(root)).toEqual([room]);
       expect(sessions(room.dir)).toEqual(agents);
-      await requestRemoval("\x1b[3~");
+      await requestForget();
       tty.write("\r");
       await visible("No local rooms yet.");
       expect(listWorkspaces(root)).toHaveLength(0);
@@ -633,7 +713,7 @@ wait
       await editor.visible("Objective ›");
       editor.tty.write("Stale objective");
       await editor.visible("Stale objective");
-      await owner.requestRemoval("\x1b[3~");
+      await owner.requestForget();
       owner.tty.write("\r");
       await owner.visible("Room forgotten.");
       await editor.visible("Prompt cancelled.");

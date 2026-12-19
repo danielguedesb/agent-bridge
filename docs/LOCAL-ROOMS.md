@@ -76,35 +76,35 @@ To return to the dashboard, click the back arrow beside the project and room nam
 | **F7** | Hide the sidebar and use the full native terminal. Press again to restore the sidebar |
 | **Ctrl+G** | Return to the dashboard |
 | **Ctrl+G** twice | Send Ctrl+G to the agent |
-| **Ctrl+Q** | Open the [stop confirmation](#detach-or-stop). Press **Ctrl+Q** again to send it to the agent |
+| **Ctrl+Q** | Open the [close menu](#close-or-forget). Press **Ctrl+Q** again to send it to the agent |
 
 In full screen (**F7**) or with only one interactive agent, **Ctrl+S** and **Ctrl+A** go directly to the client. **Ctrl+G** still returns to the dashboard.
 
 ### Detach or stop
 
-**Detach to keep the current conversations running.** Press **Ctrl+G**, then **Q** on the dashboard. Return with `abg attach --room potato`. To start without opening the dashboard, use `abg start --room potato --detach`. A detached launch or a launch without a terminal returns JSON.
+**Q Detach** exits the dashboard and leaves all agents running. From inside an agent, press **Ctrl+G** first. Return with `abg start --room potato`, or use `abg attach --room potato` to connect without starting missing clients. To start without opening the dashboard, use `abg start --room potato --detach`. A detached launch or a launch without a terminal returns JSON.
 
-**Stop the room and exit.** Press **Ctrl+Q** on the dashboard or inside an attached agent, even in full screen, a prompt or help. Press **Enter** to stop the selected room's managed clients and exit the dashboard, or **Esc** to go back. From an agent, press **Ctrl+Q** again at the confirmation to send the shortcut to that agent.
-
-You can also run `abg stop --room potato`. Other rooms and clients in independent terminals keep running. The room keeps its lineup, goal, files and conversation links. [Resuming a chat](#reopen-a-conversation) requires the client's saved history. Reopening the room won't restart tasks. Exiting a client ends its membership and clears its pending messages.
+From a shell, `abg stop --room potato` stops the room's managed agents and leaves the room visible on the dashboard. Other rooms and clients in independent terminals keep running. Exiting a client ends its membership and clears its pending messages.
 
 While a client runs, AgentBridge keeps its screen in memory and redraws it on attachment. A private local socket carries keyboard input and resize events. Attaching from a second dashboard moves input control to that viewer. A client may record its own session on disk.
 
 ### Close or forget
 
-Click **×** beside a project or the selected room in the sidebar, or use the keyboard shortcuts below. Press **Enter** to confirm or **Esc** to cancel. The dashboard stays open.
+Choose **C Close…** on the dashboard. **Ctrl+Q** opens the same menu from the dashboard, an agent, full screen, a prompt or help. Clicking **×** beside a room or project in the sidebar opens the menu with that choice selected.
 
-| Key | Action |
+| Choice | Rooms to close |
 | --- | --- |
-| **C** | Close the selected room |
-| **Shift+C** | Close all visible rooms in the selected project |
-| **Delete** (forward delete, **Fn+Delete** on most Macs) | Permanently forget the selected room |
+| **Room** | The selected room |
+| **Project** | All open rooms in that project |
+| **All** | All open rooms across every local project |
 
-Closing stops managed agents and hides the rooms from the sidebar. Each room keeps its lineup, labels, goal, files and saved conversation links. Run `abg pairs` to list registered rooms, including closed ones. From the project, run `abg start --room potato` to reopen just `potato`, or `abg start` for `main`.
+Use **↑ ↓** or click a choice, then press **Enter** to confirm. **Esc** cancels and returns you to the previous screen.
+
+Closing stops managed agents and hides the rooms from the sidebar. The dashboard stays open. Each room keeps its lineup, labels, goal, files and saved conversation links. Run `abg pairs` to list registered rooms, including closed ones. From the project, run `abg start --room potato` to reopen just `potato`, or `abg start` for `main`. Reopening a room won't restart tasks.
 
 An interactive `abg attach --room potato` tells you how to reopen a closed room. Starting an agent with `abg add`, `abg run` or a standalone `abg team mcp` connection also brings that room back.
 
-Forgetting stops managed agents and permanently removes the room's saved AgentBridge data. Project files, native chat histories and Git branches stay intact. AgentBridge refuses to forget a room while its managed worktree still exists.
+To **forget a room permanently**, select it on the dashboard and press **Delete** (**Fn+Delete** on most Macs), then **Enter** to confirm. This stops managed agents and removes the room's saved AgentBridge data. Project files, native chat histories and Git branches stay intact. AgentBridge refuses to forget a room while its managed worktree still exists.
 
 If a room has external agents, exit those clients in their own terminals before closing or forgetting the room.
 

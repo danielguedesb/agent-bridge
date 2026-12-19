@@ -49,13 +49,13 @@ test("a stale forget confirmation cannot delete a renamed or recreated room", as
   const room = await openWorkspace(state, project, "main");
   const selected = { ...room, sessions: [] };
   await renameRoom(state, room, "release");
-  await expect(closeRooms(state, [selected], true)).rejects.toThrow("room changed");
+  await expect(closeRooms(state, [selected], "forget")).rejects.toThrow("room changed");
   const [renamed] = listWorkspaces(state);
-  await closeRooms(state, [{ ...renamed, sessions: [] }], true);
+  await closeRooms(state, [{ ...renamed, sessions: [] }], "forget");
   expect(existsSync(room.dir)).toBeFalse();
   const replacement = await openWorkspace(state, project, "main");
   expect(replacement.dir).toBe(room.dir);
-  await expect(closeRooms(state, [selected], true)).rejects.toThrow("room changed");
+  await expect(closeRooms(state, [selected], "forget")).rejects.toThrow("room changed");
   expect(listWorkspaces(state)).toEqual([replacement]);
 });
 
@@ -65,7 +65,7 @@ test("forget protects managed worktrees and close preserves the workspace and un
   const draft = join(room.cwd, "draft");
   writeFileSync(draft, "unfinished");
   const selected = { ...room, sessions: [] };
-  await expect(closeRooms(state, [selected], true)).rejects.toThrow("worktree still exists");
+  await expect(closeRooms(state, [selected], "forget")).rejects.toThrow("worktree still exists");
   expect(listWorkspaces(state)).toEqual([room]);
   await closeRooms(state, [selected]);
   expect(planWorkspace(state, project, "release")).toMatchObject({ closed: true, cwd: room.cwd });
@@ -79,8 +79,8 @@ test("external agents block close and forget without losing their sessions", asy
   try {
     const external = store.join("independent");
     const selected = { ...room, sessions: [] };
-    for (const forget of [false, true]) {
-      await expect(closeRooms(state, [selected], forget)).rejects.toThrow("external agents");
+    for (const action of ["room", "forget"] as const) {
+      await expect(closeRooms(state, [selected], action)).rejects.toThrow("external agents");
       expect(listWorkspaces(state)).toEqual([room]);
       expect(store.status(external.session).units[0].id).toBe(external.id);
     }
@@ -526,7 +526,7 @@ test("a second room in an existing isolated checkout stays there without creatin
   const classic = new TeamConnection(peer.dir, "claude", () => {});
   try {
     classic.connect();
-    await expect(closeRooms(state, [{ ...peer, sessions: [] }], true)).rejects.toThrow("classic clients");
+    await expect(closeRooms(state, [{ ...peer, sessions: [] }], "forget")).rejects.toThrow("classic clients");
     expect(await classic.call("team_status")).toMatchObject({ units: [{ id: "claude" }] });
   } finally { classic.disconnect(); }
 });

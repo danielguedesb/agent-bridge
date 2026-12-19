@@ -120,15 +120,28 @@ describe("local dashboard", () => {
     }
   });
 
-  test("wide and compact dashboard footers show how to create a room", () => {
+  test("Create, Detach and Close stay visible and clickable at every supported dashboard width", () => {
     const view = { rooms: [room()], room: 0, unit: 0, note: "", warnings: [] };
     const footer = (width: number) => Bun.stripANSI(renderDashboard(view, width, 24)).slice(-2 * width, -width);
-    expect(footer(120).trim()).toBe("← → Rooms   N New room   R Rename room   ↑ ↓ Agents   Enter Open   + Add agent   G Goal   ? Help   Q Detach");
     view.rooms[0].sessions.push({ id: "client-1", pid: 10, socket: "/tmp/example", mode: "terminal" });
     expect(footer(120)).toContain("L Label agent");
     expect(footer(120)).toContain("R Rename room");
-    expect(footer(150)).toContain("Ctrl+Q Stop room");
-    expect(footer(45)).toContain("N New");
+    const stopped = { ...room(), units: [] };
+    for (const rooms of [view.rooms, [stopped], []]) {
+      for (let width = 45; width <= 165; width++) {
+        const targets: DashboardTarget[] = [];
+        const text = Bun.stripANSI(renderDashboard({ ...view, rooms }, width, 12, targets));
+        expect(Bun.stringWidth(text)).toBe(width * 12);
+        const bar = text.slice(-width);
+        expect(bar).toContain("N New");
+        expect(bar).not.toContain("Ctrl+Q");
+        for (const [key, label] of [["c", "C Close…"], ["q", "Q Detach"]]) {
+          const hit = targets.find(t => "key" in t && t.key === key)!;
+          expect(hit.y).toBe(12);
+          expect(bar.slice(hit.x - 1, hit.x - 1 + hit.width)).toBe(label);
+        }
+      }
+    }
   });
 
   test("prompt and action rows have balanced padding and clickable labels at the displayed positions", () => {
@@ -156,6 +169,32 @@ describe("local dashboard", () => {
     }
   });
 
+  test("the close menu counts projects by path and keeps Delete separate on small screens", () => {
+    const main = room();
+    main.sessions = [{ id: "client-1", pid: 10, socket: "/tmp/example", mode: "terminal" }];
+    const rooms = [main, { ...main, name: "review", dir: "/state/review" },
+      { ...main, project: "/other/demo", dir: "/state/other" }];
+    const view = { rooms, room: 0, unit: 0, note: "", warnings: [] };
+    const targets: DashboardTarget[] = [];
+    for (const [width, height] of [[45, 12], [85, 18], [150, 40]]) {
+      for (const [index, action] of (["room", "project", "all"] as const).entries()) {
+        const confirmation = { room: main, rooms, action };
+        const text = Bun.stripANSI(renderDashboard({ ...view, confirmation }, width, height, targets));
+        expect(text).toContain("2 projects · 3 rooms");
+        expect(text).toContain("Stop " + (index + 1) + " managed agent");
+        expect(text).toContain("Hide " + (index + 1) + " room");
+        expect(text).not.toContain("Forget");
+        const choices = targets.filter(t => "scope" in t);
+        expect(choices.map(t => t.scope)).toEqual(["room", "project", "all"]);
+        expect(choices.every(t => t.y > 0 && t.y < height && t.x + t.width - 1 <= width)).toBeTrue();
+      }
+      const confirmation = { room: main, rooms, action: "forget" as const };
+      const text = Bun.stripANSI(renderDashboard({ ...view, confirmation }, width, height, targets));
+      expect(text).toContain("Forget room?");
+      expect(targets.some(hit => "scope" in hit)).toBeFalse();
+    }
+  });
+
   test("dashboard click targets follow scrolled room groups, clients and responsive actions", () => {
     const rooms = Array.from({ length: 34 }, (_, n) =>
       ({ ...room(), name: "room-" + n, project: "/projects/demo-" + Math.floor(n / 4) }));
@@ -170,7 +209,7 @@ describe("local dashboard", () => {
       };
       expect(targets.some(hit => "room" in hit)).toBe(width >= 85);
       expect(targets.some(hit => "close" in hit && hit.close === "project")).toBe(width >= 85);
-      expect(targets.some(hit => "close" in hit && hit.close === "close" && hit.index === view.room)).toBe(width >= 85);
+      expect(targets.some(hit => "close" in hit && hit.close === "room" && hit.index === view.room)).toBe(width >= 85);
       expect(targets.some(hit => "unit" in hit && hit.unit === view.unit)).toBeTrue();
       for (const hit of targets) {
         if ("close" in hit) expect(label(hit).trim()).toBe("×");
@@ -198,9 +237,10 @@ describe("local dashboard", () => {
       expect(help).not.toContain("F6");
       expect(help).toContain("Ctrl+G");
       expect(help).toContain("Ctrl+Q");
-      expect(help).toContain("Close room");
-      expect(help).toContain("Shift+C");
-      expect(help).toContain("Close project");
+      expect(help).toContain("Close… Room, Project or All");
+      expect(help).toContain("Detach");
+      expect(help).not.toContain("Shift+C");
+      expect(help).not.toContain("Stop room and exit");
       expect(help).toContain("Delete");
       expect(help).toContain("Forget room permanently");
       expect(help).not.toContain("F8");

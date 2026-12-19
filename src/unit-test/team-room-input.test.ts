@@ -28,7 +28,7 @@ function setup(left = 8, mouseMode = "vt200", sgrMouse = true, agents = ["claude
     pane: { mouseMode, sgrMouse, scroll: (n: number) => actions.push("scroll " + n) },
     switchTo: (id: string) => actions.push("switch " + id),
     back: () => actions.push("back"),
-    confirmExit: () => actions.push("confirm exit"),
+    openCloseMenu: () => actions.push("open close menu"),
     open: () => actions.push("zoom"),
   });
   const input = (bytes: string | Buffer) => terminal.input(Buffer.from(bytes));
@@ -36,13 +36,13 @@ function setup(left = 8, mouseMode = "vt200", sgrMouse = true, agents = ["claude
 }
 
 describe("agent switching", () => {
-  test("Ctrl+Q asks to stop, a double press passes through and Ctrl+E stays native", () => {
+  test("Ctrl+Q opens the close menu, a double press passes through and Ctrl+E stays native", () => {
     const { input, actions, sent } = setup();
     input("\x11");
     input("\x11\x11");
     input("\x05");
     input("mixed\x11");
-    expect(actions).toEqual(["confirm exit"]);
+    expect(actions).toEqual(["open close menu"]);
     expect(sent().toString()).toBe("\x11\x05mixed\x11");
   });
 

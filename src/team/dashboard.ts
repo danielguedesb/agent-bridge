@@ -4,7 +4,8 @@ import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { labelSeat, savedTeam, withLineupLock } from "./lineup";
 import { lineup, startClients } from "../cli/start";
-import { closeRooms, stopRoom } from "./room-actions";
+import { closeRooms, type CloseScope } from "./room-actions";
+import { renderCloseMenu, scopes, selectedRooms, type CloseRequest } from "./close-menu";
 import { sessions, stopSessions, type Session } from "./sessions";
 import { TeamStore, type Unit } from "./store";
 import { checkRegistration, checkoutRoot, currentBranch, listWorkspaces, openWorkspace, overlaps, planWorkspace,
@@ -28,14 +29,11 @@ interface View {
   prompt?: { label: string; value: string };
   help?: boolean;
   hasClosedRooms?: boolean;
-  confirmation?: { stopping?: boolean } & (
-    | { action: "exit"; room?: RoomView; terminal?: RoomTerminal }
-    | { action: "close" | "project" | "forget"; room: RoomView; rooms: RoomView[] }
-  );
+  confirmation?: CloseRequest;
 }
-type CloseTarget = { close: "close" | "project"; index: number };
+type CloseTarget = { close: "room" | "project"; index: number };
 export type DashboardTarget = { x: number; y: number; width: number } &
-  ({ room: number } | { unit: number } | { key: string } | CloseTarget);
+  ({ room: number } | { unit: number } | { key: string } | { scope: CloseScope } | CloseTarget);
 
 const shortcuts = [
   ["← →", "Switch rooms", "Ctrl+S", "Next agent"],
@@ -43,16 +41,14 @@ const shortcuts = [
   ["Enter", "Open agent or reopen room", "Click name", "Switch agents"],
   ["N", "Create a room", "F7", "Toggle full screen"],
   ["R", "Rename the selected room", "Ctrl+G", "Return to rooms"],
-  ["C", "Close room", "Ctrl+G twice", "Send Ctrl+G to agent"],
-  ["Shift+C", "Close project", "← Project", "Return to rooms"],
+  ["C", "Close… Room, Project or All", "Ctrl+G twice", "Send Ctrl+G to agent"],
+  ["Q", "Detach and keep agents running", "← Project", "Return to rooms"],
   ["Delete", "Forget room permanently", "Scroll sidebar", "Browse agents"],
-  ["+", "Add an agent", "Ctrl+Q", "Stop room and exit"],
+  ["+", "Add an agent", "Ctrl+Q", "Open the close menu"],
   ["G", "Set the objective", "Ctrl+Q twice", "Send Ctrl+Q to agent"],
   ["D", "Choose the driver", "", ""],
   ["L", "Label the selected agent", "", ""],
-  ["Ctrl+Q", "Stop room and exit", "", ""],
   ["X", "Stop the selected agent", "", ""],
-  ["Q", "Detach and keep agents running", "", ""],
   ["Click", "Select a room or agent", "", ""],
 ];
 
@@ -71,10 +67,10 @@ function helpScreen(width: number, height: number) {
     }
   } else {
     for (const line of ["  Dashboard", "  ← → Rooms   ↑ ↓ Agents   Enter Open/reopen", "  N New room   R Rename room   G Goal",
-      "  C Close room   Shift+C Close project", "  Delete Forget room permanently",
-      "  + Add agent   L Label agent   X Stop agent", "  D Driver   Q Detach   Ctrl+Q Stop and exit",
+      "  C Close… Room, Project or All   Q Detach", "  Delete Forget room permanently",
+      "  + Add agent   L Label agent   X Stop agent", "  D Driver   Ctrl+Q Close menu",
       "  Inside a room", "  Ctrl+S Next   Ctrl+A Previous",
-      "  Ctrl+G Rooms   Ctrl+Q Stop and exit",
+      "  Ctrl+G Rooms   Ctrl+Q Close menu",
       "  F7 Full screen   Double Ctrl+G/Q to send"]) {
       lines.push(cell(line, width, line === "  Dashboard" || line === "  Inside a room" ? accent : ink));
     }
@@ -91,7 +87,7 @@ function footerActions(view: View, width: number, y: number, targets: DashboardT
   if (view.confirmation) {
     if (!view.confirmation.stopping) {
       actions.push(["Enter Confirm", "\r"], ["Esc Cancel", "\x1b"]);
-      if (view.confirmation.action === "exit" && view.confirmation.terminal && width >= 55) actions.push(["Ctrl+Q Send to agent", "\x11"]);
+      if (view.confirmation.terminal && width >= 55) actions.push(["Ctrl+Q Send to agent", "\x11"]);
     }
   } else if (view.help) {
     actions.push(["? / Esc Close shortcuts", "?"]);
@@ -111,14 +107,12 @@ function footerActions(view: View, width: number, y: number, targets: DashboardT
       if (width >= 105) actions.push(["G Goal", "g"]);
     }
     actions.push([width >= 50 ? "? Help" : "?", "?"]);
-    if (width >= 70) actions.push(["Q Detach", "q"]);
-    if (view.rooms[view.room]?.sessions.length) actions.push(["Ctrl+Q Stop room", "\x11"]);
+    actions.push(["Q Detach", "q"], ["C Close…", "c"]);
   }
   let x = wide ? 4 : 3;
-  // Keep the action's target explicit. Hide secondary shortcuts before
-  // shortening “Rename room” or “Label agent” into ambiguous verbs.
+  // Keep New, Open, Help, Detach and Close reachable even at 45 columns.
   const required = (gap: number) => actions.reduce((sum, [text]) => sum + Bun.stringWidth(text) + gap, x - 1 - gap);
-  for (const key of ["\x11", "g", "l", "r", "q", "+"]) {
+  for (const key of ["g", "l", "r", "+", "\x1b[B", "\x1b[C"]) {
     if (required(2) <= width) break;
     const index = actions.findIndex(action => action[1] === key);
     if (index >= 0) actions.splice(index, 1);
@@ -158,39 +152,7 @@ export function renderDashboard(view: View, width: number, height: number, targe
   // Half blocks give the action bar half a text row of padding on each side.
   const actions = band(actionY, footerActions(view, width, actionY, targets),
     cell("▄".repeat(width), width, pane, bg), cell("▀".repeat(width), width, pane, bg)) + reset;
-  if (view.confirmation) {
-    const request = view.confirmation;
-    const { room, stopping } = request;
-    const count = request.action === "exit" ? room?.sessions.length ?? 0
-      : request.rooms.reduce((n, r) => n + r.sessions.length, 0);
-    const agents = count === 1 ? "1 managed agent" : count + " managed agents";
-    const top = Math.floor((height - barHeight - 5) / 2);
-    const line = (y: number, text: string, color = muted) => row(y, cell("   " + text, width, color));
-    if (request.action !== "exit") {
-      const project = request.action === "project";
-      const forget = request.action === "forget";
-      const size = request.rooms.length;
-      const title = project ? "Close project" : forget ? "Forget room" : "Close room";
-      const detail = project ? size + (size === 1 ? " room" : " rooms") + " · " + agents : agents;
-      return clear + row(top, cell("", 3) + (project
-        ? cell(basename(request.room.project), width - 6, ink, bg, true)
-        : roomTitle(request.room, width - 6)))
-        + line(top + 1, request.room.project)
-        + line(top + 3, stopping ? "Stopping " + agents + "…" : title + "?", accent)
-        + line(top + 4, detail + (count ? " will stop." : "."))
-        + (forget
-          ? line(top + 5, "Permanently erase room data and links.", amber)
-            + line(top + 6, "Project files and native chats stay.")
-          : line(top + 5, "Saved data stays. Reopen in this project")
-            + line(top + 6, "with abg start --room " + (project ? "NAME" : request.room.name)))
-        + actions;
-    }
-    const question = stopping ? "Stopping " + agents + "…" : count ? "Stop " + agents + " and exit?" : "Exit the dashboard?";
-    return clear + (room ? row(top, cell("", 3) + roomTitle(room, width - 6)) : "")
-      + line(top + 2, question, accent)
-      + line(top + 3, count ? "Other rooms and external agents stay open." : "No managed agents will stop.")
-      + (count ? line(top + 4, "Saved chats can reopen with abg start.") : "") + actions;
-  }
+  if (view.confirmation) return clear + renderCloseMenu(view.confirmation, width, height - barHeight, targets) + actions;
   if (view.help) return helpScreen(width, height - barHeight) + actions;
   const selected = view.rooms[view.room];
   const unit = selected?.units[view.unit];
@@ -221,7 +183,7 @@ export function renderDashboard(view: View, width: number, height: number, targe
     const unread = room.units.reduce((n, member) => n + member.unread, 0);
     const label = unread ? "•" + unread : String(room.units.length);
     const color = current ? focus : pane;
-    if (current) closeRows.set(names.length, { close: "close", index });
+    if (current) closeRows.set(names.length, { close: "room", index });
     names.push(cell((current ? "  › " : "    ") + room.name, sidebar - label.length - 4, ink, color, current)
       + cell(" " + label, label.length + 1, unread ? amber : muted, color)
       + cell(current ? " × " : "", 3, ink, color));
@@ -450,23 +412,58 @@ export async function dashboard(root: string, initial: string, instructions = tr
       view.note = session ? "Background agent. Send a task from the driver." : "This agent has its own terminal.";
       return;
     }
-    shell = new RoomTerminal(room, session, back, confirmExit);
+    shell = new RoomTerminal(room, session, back, openCloseMenu);
     if (sendEscape) shell.input(Buffer.from([7, 7]));
   }
-  function confirmExit() {
-    view.confirmation = { action: "exit", room: view.rooms[view.room], terminal: shell };
-    if (shell) {
-      shell.dispose();
+  function openCloseMenu(action: CloseRequest["action"] = "room", room = view.rooms[view.room]) {
+    if (!room) {
+      view.note = "No open rooms to close.";
+      return render();
+    }
+    const terminal = shell;
+    let rooms = view.rooms;
+    if (terminal) {
+      // Only the attached room is refreshed while inside a terminal. Include
+      // changes to the other rooms before showing the project and all scopes.
+      try {
+        rooms = listWorkspaces(root).filter(r => !r.closed).map(readRoom);
+      } catch (error) {
+        view.note = String(error);
+        return back();
+      }
+      const current = rooms.find(r => r.dir === room.dir && r.registeredAt === room.registeredAt);
+      if (!current) return back();
+      room = current;
+      terminal.dispose();
       shell = undefined;
       last = "";
       write(enter);
     }
+    view.confirmation = { action, room, rooms, terminal };
     render();
   }
-  function confirmRemoval(room: RoomView, action: "close" | "project" | "forget") {
-    const rooms = action === "project" ? view.rooms.filter(r => r.project === room.project) : [room];
-    view.confirmation = { action, room, rooms };
+  async function applyClose(request: CloseRequest) {
+    busy = true;
+    request.stopping = true;
+    input = undefined;
+    view.help = false;
     render();
+    try {
+      await closeRooms(root, selectedRooms(request), request.action);
+      const project = basename(request.room.project);
+      view.note = {
+        forget: "Room forgotten.",
+        room: `Room closed · ${project} / ${request.room.name}`,
+        project: `Project closed · ${project}`,
+        all: "All selected rooms closed.",
+      }[request.action];
+    } catch (error) {
+      view.note = String(error);
+    } finally {
+      busy = false;
+      view.confirmation = undefined;
+      refresh();
+    }
   }
   function ask(label: string, submit: (value: string) => Promise<void>, value = "") {
     input = { label, submit, value };
@@ -507,10 +504,9 @@ export async function dashboard(root: string, initial: string, instructions = tr
       lastCheck = 0;
       await startClients(root, created, lineup(root, created.project), { instructions, defaults: true });
     });
+    if (key === "c") return openCloseMenu();
     if (!room) return;
-    if (key === "c" || key === "C" || key === "\x1b[3~") {
-      return confirmRemoval(room, key === "C" ? "project" : key === "c" ? "close" : "forget");
-    }
+    if (key === "\x1b[3~") return openCloseMenu("forget");
     if (key === "\x1b[D" || key === "\x1b[C" || key === "\t") {
       const n = view.rooms.length;
       selectRoom((view.room + (key === "\x1b[D" ? -1 : 1) + n) % n);
@@ -591,37 +587,21 @@ export async function dashboard(root: string, initial: string, instructions = tr
       if (request) {
         if (key === "\x1b" || key === "\x11" || key === "\x03") {
           view.confirmation = undefined;
-          shell = request.action === "exit" ? request.terminal : undefined;
+          shell = request.terminal;
           if (shell) shell.reconnect(key === "\x11");
           else refresh();
         } else if (key === "\r" && stdout.columns >= 45 && stdout.rows >= 12) {
-          busy = true;
-          request.stopping = true;
+          void applyClose(request);
+        } else if (request.action !== "forget" && (key === "\x1b[A" || key === "\x1b[B")) {
+          const index = scopes.indexOf(request.action) + (key === "\x1b[A" ? -1 : 1);
+          request.action = scopes[index] ?? request.action;
           render();
-          const action = request.action === "exit"
-            ? request.room?.sessions.length ? stopRoom(request.room, request.room.sessions) : Promise.resolve()
-            : closeRooms(root, request.rooms, request.action === "forget");
-          action.then(() => {
-            if (request.action === "exit") return quit();
-            const project = basename(request.room.project);
-            view.note = request.action === "forget" ? "Room forgotten."
-              : request.action === "project" ? `Project closed · ${project}`
-              : `Room closed · ${project} / ${request.room.name}`;
-          }, error => {
-            input = undefined;
-            view.help = false;
-            view.note = String(error);
-          }).finally(() => {
-            busy = false;
-            view.confirmation = undefined;
-            refresh();
-          });
         }
         return;
       }
-      if (key === "\x11") return confirmExit();
+      if (key === "\x11") return openCloseMenu();
       if (key === "\x03" || (!input && key.toLowerCase() === "q")) return quit();
-      if (!input) commands(key.length === 1 && key !== "C" ? key.toLowerCase() : key);
+      if (!input) commands(key.length === 1 ? key.toLowerCase() : key);
       else if (key === "\x1b") input = undefined;
       else if (key === "\x7f" || key === "\b") input.value = Array.from(input.value).slice(0, -1).join("");
       else if (key === "\r") {
@@ -644,7 +624,15 @@ export async function dashboard(root: string, initial: string, instructions = tr
       const hit = targets.find(t => t.y === y && x >= t.x && x < t.x + t.width);
       if (!hit) return;
       if ("key" in hit) return handleKey(hit.key);
-      if ("close" in hit) return confirmRemoval(view.rooms[hit.index], hit.close);
+      if ("scope" in hit) {
+        if (view.confirmation) view.confirmation.action = hit.scope;
+        return render();
+      }
+      if ("close" in hit) {
+        const selected = view.rooms[view.room];
+        const clicked = view.rooms[hit.index];
+        return openCloseMenu(hit.close, clicked.project === selected.project ? selected : clicked);
+      }
       if ("room" in hit) selectRoom(hit.room);
       else {
         view.unit = hit.unit;
