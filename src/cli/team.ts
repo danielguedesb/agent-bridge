@@ -24,7 +24,7 @@ New rooms use the current directory. Use --worktree for isolation or --base REF 
 Use --no-instructions before CLIENT to skip updating CLAUDE.md and AGENTS.md in the room.
 
 Use --room NAME or --pair NAME before the action to select another room.
-  abg team [status]                Show goal, driver, members, work and unread counts
+  abg team [status]                Show goal, driver, members, work, unread counts and delivery status
   abg team goal TEXT               Set or change the shared goal as operator
   abg team driver ID               Override the driver as operator
   abg team mcp ID [CLIENT]         Connect a standalone stdio MCP client
@@ -39,7 +39,8 @@ Inside an 'abg run' client
   abg team capabilities [ITEMS...] Report your verified capabilities
   abg team update TEXT             Update your status
   abg team send ID|all TEXT        Message a teammate or everyone else
-  abg team inbox [SECONDS]         Drain up to 20 messages, optionally waiting up to 30s`;
+  abg team inbox [SECONDS]         Read up to 20 messages. Optionally wait up to 30s.
+                                   Repeat without waiting until it returns [].`;
 
 // Only the prefix belongs to AgentBridge. Preserve native flags and message
 // text verbatim, even when they look like AgentBridge options.

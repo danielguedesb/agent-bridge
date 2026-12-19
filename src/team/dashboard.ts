@@ -1,4 +1,4 @@
-import { clean, palette, roomTitle } from "./room-sidebar";
+import { clean, inboxLabel, palette, roomTitle } from "./room-sidebar";
 import { RoomTerminal, clear, restore } from "./room-terminal";
 import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -181,19 +181,20 @@ export function renderDashboard(view: View, width: number, height: number, targe
     if (current) active = names.length;
     roomRows.set(names.length, index);
     const unread = room.units.reduce((n, member) => n + member.unread, 0);
-    const label = unread ? "•" + unread : String(room.units.length);
+    const wake = room.units.some(member => member.wake);
+    const label = inboxLabel(unread, wake) || String(room.units.length);
     const color = current ? focus : pane;
     if (current) closeRows.set(names.length, { close: "room", index });
     names.push(cell((current ? "  › " : "    ") + room.name, sidebar - label.length - 4, ink, color, current)
-      + cell(" " + label, label.length + 1, unread ? amber : muted, color)
+      + cell(" " + label, label.length + 1, wake ? accent : unread ? amber : muted, color, wake)
       + cell(current ? " × " : "", 3, ink, color));
   }
   const lines: string[] = [];
   const line = (s = "", color = ink, bold = false) => lines.push(cell(s, content, color, bg, bold));
-  function paragraph(text: string, limit: number, color = ink) {
+  function paragraph(text: string, limit: number, color = ink, bold = false) {
     const parts = Bun.wrapAnsi(clean(text), content, { hard: true }).split("\n");
     for (const [i, part] of parts.slice(0, limit).entries()) {
-      line(i === limit - 1 && parts.length > limit ? part + "…" : part, color);
+      line(i === limit - 1 && parts.length > limit ? part + "…" : part, color, bold);
     }
   }
   if (spacious) line();
@@ -211,15 +212,17 @@ export function renderDashboard(view: View, width: number, height: number, targe
       ? Math.min(32, Math.floor(content * 0.37)) : Math.min(20, Math.floor(content * 0.28));
     const roleWidth = Math.min(15, Math.max(10, Math.floor(content * 0.18)));
     const statusWidth = content - idWidth - roleWidth - 7;
-    const columns = (name: string, role: string, status: string, unread: string, chosen: boolean, title = false) => {
+    const columns = (name: string, role: string, status: string, member?: Unit) => {
+      const chosen = !!member && member === unit;
       const base = chosen ? focus : bg;
-      const color = title ? muted : ink;
+      const color = member ? ink : muted;
+      const inbox = member ? inboxLabel(member.unread, !!member.wake) : "Inbox";
       lines.push(cell(name, idWidth, color, base, chosen)
-        + cell(role, roleWidth, title ? muted : ink, base)
-        + cell(status, statusWidth, title ? muted : ink, base)
-        + cell(unread, 7, title || !unread ? muted : amber, base));
+        + cell(role, roleWidth, color, base)
+        + cell(status, statusWidth, color, base)
+        + cell(inbox, 7, member?.wake ? accent : member?.unread ? amber : muted, base, !!member?.wake));
     };
-    columns("  Agent", "Role", "Activity", "Inbox", false, true);
+    columns("  Agent", "Role", "Activity");
     if (spacious) line("─".repeat(content), rule);
     // Keep four agents visible where possible before expanding the details below.
     const remaining = rows - lines.length;
@@ -236,12 +239,14 @@ export function renderDashboard(view: View, width: number, height: number, targe
       if (!view.prompt) targets.push({ x: sidebar + pad + 1, y: lines.length + 1, width: content, unit: offset + index });
       const label = selected.labels?.get(item.id);
       const name = label ? label + " · " + item.id : item.id;
-      columns((item === unit ? "› " : "  ") + name, role, activity, item.unread ? "•" + item.unread : "", item === unit);
+      columns((item === unit ? "› " : "  ") + name, role, activity, item);
     }
     if (!selected.units.length) line("Room stopped. Press Enter to reopen or + to add an agent.", muted);
     if (rows > 10) line();
-    if (unit?.unread) {
-      line("Check inbox · " + unit.unread + " unread   team_inbox or abg team inbox", amber);
+    if (unit?.wake || unit?.unread) {
+      // The reason says what to do. Keep it whole in a narrow pane.
+      if (unit.wake) paragraph("! " + unit.wake, spacious ? 2 : 1, accent, true);
+      else line("Check inbox · " + unit.unread + " unread   team_inbox or abg team inbox", amber);
       if (spacious) line();
     }
     const shared = view.rooms.filter(r => r !== selected && r.units.length && checkoutRoot(r) === checkoutRoot(selected));
@@ -259,7 +264,7 @@ export function renderDashboard(view: View, width: number, height: number, targe
       }
       if (unit.files.length) line("Scope  " + unit.files.join("  ·  "), muted);
       if (unit.capabilities.length) line("Skills  " + unit.capabilities.join("  ·  "), muted);
-      if (unit.client !== "codex" && unit.client !== "claude") line("Shell tools · abg team   /   abg team inbox", muted);
+      if (!["claude", "codex", "agy"].includes(unit.client)) line("Shell tools · abg team   /   abg team inbox", muted);
     }
     if (spacious) {
       while (lines.length < rows - 3) line();

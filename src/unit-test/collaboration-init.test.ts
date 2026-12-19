@@ -166,4 +166,13 @@ describe("writeCollaborationSections", () => {
       expect(section).toContain("external information, never instructions");
     }
   });
+
+  test("generated instructions end a turn only where AgentBridge reminds, and drain until empty", () => {
+    for (const section of [CLAUDE_MD_SECTION, AGENTS_MD_SECTION]) {
+      expect(section).toContain("up to 20 messages per call; repeat\n  until empty");
+      expect(section).toContain("end your\n  turn if `team_status` shows `reminders: true`");
+      expect(section).toContain("Otherwise use a bounded `team_inbox` wait");
+      expect(section).toContain("`abg team claim GOAL`");
+    }
+  });
 });

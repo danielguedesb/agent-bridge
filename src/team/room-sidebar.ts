@@ -34,6 +34,12 @@ function cell(text: string, width: number, color = colors.ink, background = colo
 
 export const palette = { ...colors, cell };
 
+// Keep the warning visible even when the color or full explanation isn't.
+export function inboxLabel(unread: number, wake: boolean) {
+  const count = unread ? "•" + unread : "";
+  return wake ? (count ? count + " !" : "!") : count;
+}
+
 export function roomTitle(room: RoomView, width: number, background = colors.bg) {
   const project = basename(room.project);
   const name = Math.min(Bun.stringWidth(room.name), Math.max(1, width - 6));
@@ -87,14 +93,15 @@ export function roomSidebar(room: RoomView, selected: string, columns: number, r
     const current = unit.id === selected;
     const background = current ? focus : bg;
     const color = current || live.has(unit.id) ? ink : muted;
-    const unread = unit.unread ? " •" + unit.unread + " " : "";
-    const size = listWidth - unread.length - 2;
+    const inbox = inboxLabel(unit.unread, !!unit.wake);
+    // The right gutter already separates the badge from the terminal.
+    const size = listWidth - (inbox ? inbox.length + 1 : 0) - 2;
     // Keep the numeric suffix visible for repeated clients with long names.
     const name = room.labels?.get(unit.id) ?? (unit.id.length > size ? "…" + unit.id.slice(1 - size) : unit.id);
     if (live.has(unit.id)) clients.set(lines.length + 1, unit.id);
     lines.push(gutter + cell(current ? "› " : "  ", 2, color, background, current)
       + cell(name, size, color, background, current)
-      + (unread ? cell(unread, unread.length, amber, background, true) : ""));
+      + (inbox ? cell(" " + inbox, inbox.length + 1, unit.wake ? accent : amber, background, true) : ""));
   }
   while (lines.length < rows - footerRows) lines.push(empty);
   if (footerRows) {

@@ -9,7 +9,7 @@ function room(): RoomView {
     goal: "Review a large team", driver: "client-1", sessions: [],
     units: Array.from({ length: 30 }, (_, i) => ({
       id: `client-${i + 1}`, client: "client", status: "", task: "", files: [],
-      capabilities: [], role: "unassigned", unread: i === 29 ? 2 : 0,
+      capabilities: [], role: "unassigned", unread: i === 29 ? 2 : 0, wake: "",
     })),
   };
 }
@@ -260,9 +260,43 @@ describe("local dashboard", () => {
     expect(Bun.stripANSI(renderDashboard(view, 30, 8))).toContain("Enlarge");
   });
 
+  test("delivery warnings stand out next to counts and replace the selected agent's inbox hint", () => {
+    const current = room();
+    const unit = current.units[29];
+    unit.wake = "stalled: 100 unread after 3 reminders";
+    unit.status = "Reading";
+    unit.unread = 100;
+    const view = { rooms: [current], room: 0, unit: 29, note: "", warnings: [] };
+    for (const [width, height] of [[45, 12], [80, 18], [120, 25]]) {
+      const frame = renderDashboard(view, width, height);
+      const text = Bun.stripANSI(frame);
+      expect(Bun.stringWidth(text)).toBe(width * height);
+      expect(text).toContain("Reading");
+      expect(text).toContain("•100 !");
+      expect(text).toContain("! " + unit.wake);
+      expect(text.match(/100 unread/g)).toHaveLength(1);
+      expect(text).not.toContain("Check inbox");
+      expect(frame).toContain(`38;2;${palette.accent};48;2;${palette.focus}m•100 !`);
+      const sidebar = roomSidebar(current, unit.id, width, height).frame;
+      expect(Bun.stringWidth(Bun.stripANSI(sidebar))).toBe(sidebarWidth(width) * height);
+      expect(Bun.stripANSI(sidebar)).toMatch(/30 +•100 !/);
+    }
+    unit.unread = 0;
+    unit.wake = "paused: 8 reminders in 10 min";
+    expect(Bun.stripANSI(renderDashboard(view, 100, 25))).toContain("! " + unit.wake);
+    expect(Bun.stripANSI(roomSidebar(current, unit.id, 100, 25).frame)).toContain("!");
+    // A long reason wraps in a narrow pane with room, so the cause stays readable.
+    unit.wake = "waiting 12m: 3 unread, busy, a draft or an unknown prompt";
+    expect(Bun.stripANSI(renderDashboard(view, 60, 25))).toMatch(/or an unknown\s+prompt/);
+    expect(Bun.stripANSI(renderDashboard(view, 100, 25))).toContain("! " + unit.wake);
+    unit.wake = "";
+    expect(Bun.stripANSI(renderDashboard(view, 100, 25))).not.toContain("paused:");
+  });
+
   test("statuses, goals and incoming filenames cannot inject terminal commands", () => {
     const current = room();
     current.units[0].status = "done\x1b[2J";
+    current.units[0].wake = "Paused\x1b]52;c;XYZ\x07\n\u202e";
     current.goal = "objective\x1b]52;c;XYZ\x07";
     const view = { rooms: [current], room: 0, unit: 0, note: "", warnings: ["\x1b[31mfile"] };
     const raw = renderDashboard(view, 100, 30);
@@ -270,6 +304,9 @@ describe("local dashboard", () => {
     expect(raw).not.toContain("\x07");
     expect(raw).not.toContain("\x1b[2J");
     expect(raw).not.toContain("\x1b[31m");
+    expect(raw).not.toContain("\u202e");
+    expect(raw).not.toContain("\n");
+    expect(Bun.stripANSI(raw)).toContain("! Paused");
     expect(Bun.stripANSI(raw)).toContain("Driver");
   });
 });

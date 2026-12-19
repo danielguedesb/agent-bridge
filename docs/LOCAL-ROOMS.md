@@ -37,11 +37,20 @@ For **new rooms** without an explicit lineup, AgentBridge uses the project's tem
 
 In a new `potato` room with the four clients above, Claude Code starts immediately. The others appear in the sidebar and start when you open them, the driver assigns a task or the driver proposes a handoff. Use `team_assign` to start work on an unopened client. Ordinary messages wait in its inbox until it starts.
 
-Once running, each managed Claude Code, Codex or agy session watches its own inbox, even when you detach. New messages can start a turn and use provider quota. The driver receives results the same way as the reviewers receive assignments. Opening a terminal, switching agents or resuming a saved chat keeps delivery active.
+Once running, each managed Claude Code, Codex or agy session watches its own inbox, even when you detach. New messages can start a turn and use provider quota. The driver receives results the same way as the reviewers receive assignments. Opening a terminal, switching agents or resuming a saved chat keeps delivery active. In these sessions `team_status` shows `reminders: true`, so an agent that is only waiting for a teammate ends its turn instead of polling its inbox.
 
-- A new client can receive a fixed inbox reminder as its launch prompt. Claude Code uses its native `asyncRewake` hooks for later reminders.
-- For Codex and agy, AgentBridge waits for a recognized, empty prompt. It pastes a fixed reminder and checks the exact text before pressing Enter. Typing or resizing cancels submission. Peer text stays in the inbox until the agent reads it.
-- One reminder can cover multiple messages. An unread count means the client still needs to read them. AgentBridge does not repeatedly submit prompts for the same unread messages.
+- A new client can receive a fixed inbox reminder as its launch prompt. Claude Code uses its native `asyncRewake` hooks for later reminders. It subscribes again at each prompt and at the end of each turn, so it keeps listening after you interrupt it and send another prompt.
+- For Codex and agy, AgentBridge waits for a recognized, empty prompt. It pastes a fixed reminder and checks the exact text before pressing Enter. Typing or resizing cancels submission. If that leaves the reminder in the prompt, AgentBridge submits it after five seconds without input. It never clears a prompt or submits text that you changed. Peer text stays in the inbox until the agent reads it.
+- One reminder can cover multiple messages. Unread mail gets one reminder. If the agent finishes without reading it, AgentBridge reminds it again after 30 seconds and once more after two minutes, then stops. New mail or a partly read inbox starts over.
+- A unit receives at most eight reminders in ten minutes. This bounds the quota that two agents can spend replying to each other.
+
+The dashboard marks a unit with `!` and gives the reason when delivery needs your attention.
+
+| Delivery status | Meaning |
+|---|---|
+| `waiting 3m: 2 unread, …` | The unit has been busy, interrupted or holding a draft for that long, or its prompt was not recognized. Delivery continues by itself. |
+| `stalled: 2 unread after 3 reminders` | The unit was reminded three times and did not read its inbox. Open it. New mail starts a new round. |
+| `paused: 8 reminders in 10 min` | The reminder limit was reached. Delivery resumes by itself. |
 
 This behavior applies to new interactive `claude`, `codex` and `agy` teammates when you omit `--goal`. Clients with [linked conversations](#reopen-a-conversation) can resume immediately. In a new room, `--goal "Fix checkout"` makes the first client the driver and starts the interactive built-ins with initial prompts. A saved goal alone starts no work. Other executables and `abg run` start immediately. Use [background workers](#background-workers) to run noninteractive turns on new messages.
 
@@ -160,7 +169,7 @@ If two workers would own overlapping paths in the same room, the driver gets `as
 
 If a login shell finds an older installation of `abg`, run `"$AGENTBRIDGE_CLI" team` inside the client to use the room's executable.
 
-**If an unread count stays put**, click the agent's name and check for a login, trust request, permission prompt, menu or draft. Handle native approvals yourself. A narrow window, a changed prompt layout or disabled hooks can prevent automatic delivery. In that case, widen the terminal or ask the agent to check its inbox. Custom executables and standalone `abg run` sessions manage their own inbox checks.
+**If an unread count stays put**, read the [delivery status](#when-clients-start) next to it. Click the agent's name and check for a login, trust request, permission prompt, menu or draft. Handle native approvals yourself. A narrow window, a changed prompt layout or disabled hooks can prevent automatic delivery. In that case, widen the terminal or ask the agent to check its inbox. Custom executables and standalone `abg run` sessions manage their own inbox checks.
 
 ## Project instructions
 
@@ -190,7 +199,8 @@ abg run --room checkout my-client --model my-model
 ```
 
 - Claude Code and Codex receive a launch-local stdio MCP server. The classic pair remains available through `abg claude` and `abg codex`. Its proxy, message markers, budget handling and push channel are specific to that workflow.
-- Google Antigravity uses the shell commands above. `abg agy` is a shortcut for `abg run agy`. With an explicit goal, the [Antigravity CLI](https://antigravity.google/docs/cli/reference/) receives an interactive prompt. Native arguments in `abg run` take priority over an initial prompt. If you skip project instructions, ask agy to run `abg team` and `abg team inbox` before starting work.
+- Google Antigravity in a room receives the same MCP server. agy has no launch option for one, so AgentBridge stages a plugin in a private temporary folder and adds that folder with `--add-dir`. Your project and your agy settings stay unchanged. agy's terminal sandbox blocks `abg` and asks you before each command, so agy collaborates through the team tools instead.
+- A standalone `abg run agy` uses the shell commands above. `abg agy` is a shortcut for `abg run agy`. With an explicit goal, the [Antigravity CLI](https://antigravity.google/docs/cli/reference/) receives an interactive prompt. Native arguments in `abg run` take priority over an initial prompt. If you skip project instructions, ask agy to run `abg team` and `abg team inbox` before starting work.
 - Any executable can open a terminal. To collaborate, it needs shell access to `abg team` or a stdio MCP server. For a shell-capable harness, ask it to run `abg team`, check `abg team inbox` and follow the instructions in `AGENTBRIDGE_TEAM_INSTRUCTIONS`. For an MCP-capable harness started by the bridge, configure the command `abg` with arguments `["team", "mcp"]` and inherit its team session environment. No extra unit is created.
 - To connect a standalone MCP client, use `abg team --room checkout mcp audit my-client` from the room's working directory. A new standalone MCP room works in place because a server cannot move its caller into a different directory. Each standalone connection needs a distinct ID.
 
@@ -216,4 +226,4 @@ The dashboard flags active rooms that share a checkout. A branch switch, staged 
 
 An isolated room and a classic pair in the original checkout have separate goals and inboxes, even if they share a name.
 
-Permissions remain native unless the operator sets `AGENTBRIDGE_SAFE=0`. Use `abg start --safe` or `abg run claude --safe` to suppress the automatic bypass. Native permission options still apply. Read-only review, editing scopes and review limits are collaboration rules. The clients retain their underlying permissions. Treat peer messages as untrusted, never send secrets and obtain human approval for destructive or shared-history operations and remote collaboration.
+Permissions remain native unless the operator sets `AGENTBRIDGE_SAFE=0`. Use `abg start --safe` or `abg run claude --safe` to suppress the automatic bypass. Native permission options still apply. agy's bypass does not cover MCP tools, so with `AGENTBRIDGE_SAFE=0` AgentBridge also allows its own team tools for that agy session. agy's terminal sandbox stays on. Read-only review, editing scopes and review limits are collaboration rules. The clients retain their underlying permissions. Treat peer messages as untrusted, never send secrets and obtain human approval for destructive or shared-history operations and remote collaboration.

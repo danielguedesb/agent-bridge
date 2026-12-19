@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TeamStore } from "../team/store";
+import { TEAM_TOOLS, TeamTools, teamStatus } from "../team/tools";
 
 describe("pair team", () => {
   let dir: string;
@@ -20,6 +21,145 @@ describe("pair team", () => {
     peer.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("old rooms acquire the wake column once and preserve existing units", () => {
+    const legacy = mkdtempSync(join(dir, "legacy-"));
+    const db = new Database(join(legacy, "team.sqlite"));
+    try {
+      db.exec(`CREATE TABLE units (
+        session TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, client TEXT NOT NULL,
+        pid INTEGER NOT NULL, status TEXT NOT NULL DEFAULT ''
+      )`);
+      db.run("INSERT INTO units VALUES ('existing', 'codex', 'codex', ?, 'Reviewing')", [process.pid]);
+    } finally { db.close(); }
+    const migrated = TeamStore.existing(legacy)!;
+    try {
+      expect(migrated.status().units[0]).toMatchObject({ id: "codex", status: "Reviewing", wake: "" });
+      migrated.setWake("existing", "Paused");
+    } finally { migrated.close(); }
+    const reopened = new TeamStore(legacy);
+    try {
+      expect(reopened.status().units[0]).toMatchObject({ status: "Reviewing", wake: "Paused" });
+    } finally { reopened.close(); }
+  });
+
+  test("delivery status is bounded, independent of progress and safe under contention or a stale session", () => {
+    const a = store.join("codex");
+    peer.update(a.session, "Reading logs");
+    const wake = "x".repeat(119) + "📋";
+    expect(store.setWake(a.session, wake + "x")).toBe(true);
+    expect(store.setWake(a.session, wake)).toBe(true);
+    const blocker = new Database(join(dir, "team.sqlite"));
+    try {
+      blocker.exec("BEGIN EXCLUSIVE");
+      expect(store.setWake(a.session, "")).toBe(false);
+    } finally { blocker.close(); }
+    expect(peer.status().units[0]).toMatchObject({ status: "Reading logs", wake });
+    expect(store.setWake(a.session, "")).toBe(true);
+    expect(peer.status().units[0].wake).toBe("");
+    store.leave(a.session);
+    peer.join("codex", a.id);
+    expect(store.setWake(a.session, "Stale owner")).toBe(false);
+    expect(peer.status().units[0].wake).toBe("");
+    expect(() => store.unread(a.session)).toThrow("ended");
+  });
+
+  test("unread bounds follow the oldest unconsumed message across capped inbox calls", async () => {
+    const a = store.join("claude");
+    const b = peer.join("codex");
+    const tools = new TeamTools(peer, b.session);
+    const empty = { count: 0, oldest: 0, latest: 0 };
+    expect(peer.unread(b.session)).toEqual(empty);
+    store.send(a.session, b.id, "first");
+    const first = store.latestMessageId(b.session);
+    peer.send(b.session, a.id, "separate inbox");
+    for (let i = 1; i <= 20; i++) store.send(a.session, b.id, String(i));
+    const latest = store.latestMessageId(b.session);
+    expect(peer.unread(b.session)).toEqual({ count: 21, oldest: first, latest });
+    expect(await tools.call("team_inbox")).toHaveLength(20);
+    expect(store.unread(b.session)).toEqual({ count: 1, oldest: latest, latest });
+    expect(await tools.call("team_inbox")).toMatchObject([{ id: latest, text: "20" }]);
+    expect(await tools.call("team_inbox")).toEqual([]);
+    expect(store.unread(b.session)).toEqual(empty);
+    expect(store.unread(a.session).count).toBe(1);
+    const description = TEAM_TOOLS.find(t => t.name === "team_inbox")!.description;
+    expect(description).toContain("20 messages per call");
+    expect(description).toContain("until it returns []");
+  });
+
+  test("only a changed goal clears all inboxes and delivery warnings along with assignments", async () => {
+    const a = store.join("claude", undefined, "Review");
+    const b = peer.join("codex");
+    store.claim(a.session);
+    store.assign(a.session, b.id, "reviewer", [], "Check old goal");
+    store.handoff(a.session, b.id, "Old proposal");
+    peer.send(b.session, a.id, "Old result");
+    store.setWake(b.session, "Paused");
+    store.setGoal("Review");
+    expect(peer.status().units[1]).toMatchObject({ wake: "Paused", unread: 2 });
+    store.setGoal("Build");
+    expect(peer.status()).toMatchObject({ goal: "Build", driver: a.id, handoff: null });
+    expect(peer.status().units[1]).toMatchObject({ role: "unassigned", wake: "", unread: 0 });
+    expect(await peer.inbox(b.session)).toEqual([]);
+    expect(await store.inbox(a.session)).toEqual([]);
+  });
+
+  test("a first goal keeps the mail that was queued before it, and its delivery status", async () => {
+    const a = store.join("claude");
+    const b = peer.join("codex");
+    peer.send(b.session, a.id, "Ready before the goal");
+    store.setWake(a.session, "stalled: 1 unread after 3 reminders");
+    store.claim(a.session, "Build");
+    expect(store.status()).toMatchObject({ goal: "Build", units: [{ unread: 1, wake: "stalled: 1 unread after 3 reminders" }, {}] });
+    expect((await store.inbox(a.session)).map(message => message.text)).toEqual(["Ready before the goal"]);
+  });
+
+  test("team_status tells a session whether its room terminal reminds it", async () => {
+    const a = store.join("claude");
+    const b = peer.join("codex");
+    // A standalone session has no terminal owner. It checks for itself.
+    expect((await teamStatus(store, a.session)).reminders).toBe(false);
+    mkdirSync(join(dir, "terminals"));
+    writeFileSync(join(dir, "terminals", a.session + ".json"), JSON.stringify({ reminders: true }));
+    writeFileSync(join(dir, "terminals", b.session + ".json"), JSON.stringify({ mode: "background", reminders: false }));
+    expect((await teamStatus(store, a.session)).reminders).toBe(true);
+    expect((await teamStatus(peer, b.session)).reminders).toBe(false);
+    expect(await teamStatus(store)).not.toHaveProperty("reminders");
+  });
+
+  test("overlong messages report their lengths and limits without returning their contents", () => {
+    const a = store.join("claude");
+    const b = peer.join("codex");
+    expect(() => store.send(a.session, b.id, "x".repeat(4001))).toThrow(/4000.*4001/);
+    expect(() => store.update(a.session, "x".repeat(501))).toThrow(/500.*501/);
+    expect(() => store.send(a.session, b.id, "")).toThrow(/4000.*0\./);
+    expect(store.unread(b.session).count).toBe(0);
+  });
+
+  test("mutation replies are compact and only peers' tasks are shortened in team_status", async () => {
+    const a = store.join("claude");
+    const b = peer.join("codex");
+    const driver = new TeamTools(store, a.session);
+    const reviewer = new TeamTools(peer, b.session);
+    const goal = "Review the build";
+    const ack = { self: a.id, goal, driver: a.id, handoff: null };
+    expect(await driver.call("team_claim", { goal })).toEqual(ack);
+    const own = "a".repeat(4000);
+    const other = "b".repeat(199) + "📋" + " rest";
+    store.assign(a.session, a.id, "worker", [], own);
+    store.assign(a.session, b.id, "reviewer", [], other);
+    expect(await reviewer.call("team_update", { status: "Reading" })).toEqual({ ...ack, self: b.id });
+    const reason = "Ready";
+    const proposed = await driver.call("team_handoff", { to: b.id, reason });
+    expect(proposed).toEqual({ ...ack, handoff: { from: a.id, to: b.id, reason, at: expect.any(Number) } });
+    expect(await reviewer.call("team_accept")).toEqual({ ...ack, self: b.id, driver: b.id });
+    expect(await driver.call("team_status")).toMatchObject({
+      units: [{ task: own }, { task: "b".repeat(199) + "📋…", status: "Reading" }],
+    });
+    expect(await reviewer.call("team_status")).toMatchObject({ units: [{ task: "a".repeat(200) + "…" }, { task: other }] });
+    expect((await teamStatus(store)).units.map(u => u.task)).toEqual([own, other]);
+    expect(store.status(a.session).units.map(u => u.task)).toEqual([own, other]);
   });
 
   test("repeated clients have separate names, statuses, capabilities and inboxes", async () => {

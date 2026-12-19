@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Terminal } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { atomicWriteJson } from "../atomic-json";
-import { assignmentPrompt, BUILTINS, clientArgs, clientEnv, kickoff } from "./clients";
+import { assignmentPrompt, BUILTINS, clientArgs, clientEnv, kickoff, type Room } from "./clients";
 import { interactiveArgs, recoverConversation, type Conversation } from "./conversations";
 import { watchInbox } from "./inbox-wake";
 import { isConversationId, TeamStore } from "./store";
@@ -66,7 +66,7 @@ async function stopClient(proc: Bun.Subprocess) {
 // One process owns the PTY and its screen between dashboard connections.
 // No transcript or keyboard input is persisted. An attached terminal gets
 // a screen snapshot followed by the raw native byte stream.
-function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, chat: Conversation,
+function interactive(spec: Launch, room: Room, finish: () => void, chat: Conversation,
                      store: TeamStore, session: string, assigned = false) {
   const { client, path } = spec;
   const size = spec.size ?? { cols: 120, rows: 36 };
@@ -79,10 +79,11 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
   const prompt = assigned
     ? assignmentPrompt(client)
     : spec.kickoff ? kickoff(client, spec.kickoff === "driver") : undefined;
-  const latest = () => store.latestMessageId(session);
-  const initial = prompt ? latest() : 0;
-  const proc = Bun.spawn([path, ...interactiveArgs(client, spec.args, chat, prompt)], {
-    cwd: spec.cwd, env,
+  const unread = () => store.unread(session);
+  // A launch prompt already covers the mail that is waiting now.
+  const launched = prompt ? unread() : undefined;
+  const proc = Bun.spawn([path, ...interactiveArgs(client, spec.args, chat, prompt, room)], {
+    cwd: spec.cwd, env: room.env,
     terminal: {
       cols: screen.cols, rows: screen.rows, name: "xterm-256color",
       data(_, bytes) {
@@ -96,7 +97,8 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
   try { chat.started?.(proc.pid); } catch { /* The original chat link still applies. */ }
   const tty = proc.terminal!;
   const wake = BUILTINS.includes(client)
-    ? watchInbox(client, screen, latest, bytes => { if (!tty.closed) tty.write(bytes); }, initial)
+    ? watchInbox(client, screen, unread, bytes => { if (!tty.closed) tty.write(bytes); },
+      { launched, report: state => store.setWake(session, state) })
     : undefined;
   let stopping = false;
   screen.onData(reply => { if (!viewer && !tty.closed) tty.write(reply); });
@@ -113,8 +115,8 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
       wake?.stop();
       void stopClient(proc).then(finish);
     },
-    connect(socket: Socket, op: string, width: number, height: number) {
-      if (op === "inbox" && wake) return wake.listen(socket);
+    connect(socket: Socket, op: string, width: number, height: number, detail?: string) {
+      if (op === "inbox" && wake) return wake.listen(socket, detail === "turn");
       if (op !== "open" && op !== "resize") return socket.end();
       if ((screen.cols !== width || screen.rows !== height)
         && Number.isInteger(width) && width > 1 && width < 1000 && Number.isInteger(height) && height > 1 && height < 500) {
@@ -148,14 +150,14 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
 
 // The first assignment can use a native launch prompt. After launch the
 // terminal owner watches this same session for follow-ups.
-function onFirstUse(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, chat: Conversation, store: TeamStore, session: string) {
+function onFirstUse(spec: Launch, room: Room, finish: () => void, chat: Conversation, store: TeamStore, session: string) {
   let running: ReturnType<typeof interactive> | undefined;
   const start = (open: boolean) => {
     if (running) return running;
     const assigned = store.hasPendingWork(session);
     if (!open && !assigned) return;
     clearInterval(timer);
-    running = interactive(spec, env, finish, chat, store, session, assigned);
+    running = interactive(spec, room, finish, chat, store, session, assigned);
     return running;
   };
   const timer = setInterval(() => {
@@ -167,9 +169,9 @@ function onFirstUse(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, ch
       if (running) running.stop();
       else finish();
     },
-    connect(socket: Socket, op: string, width: number, height: number) {
+    connect(socket: Socket, op: string, width: number, height: number, detail?: string) {
       if (op !== "open" && !running) return socket.end();
-      try { start(true)!.connect(socket, op, width, height); }
+      try { start(true)!.connect(socket, op, width, height, detail); }
       catch { clearInterval(timer); socket.end(); finish(); }
     },
   };
@@ -177,14 +179,14 @@ function onFirstUse(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, ch
 
 // A background worker runs one native, noninteractive turn at a time. Never
 // type peer text into a prompt, or guess a conversation from --last/--continue.
-function background(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, chat: Conversation,
+function background(spec: Launch, room: Room, finish: () => void, chat: Conversation,
                     store: TeamStore, session: string) {
   const { client, path } = spec;
   let stopping = false;
   let active: Bun.Subprocess | undefined;
   let previous = 0;
   let conversation = chat.resume;
-  const nativeArgs = clientArgs(client, spec.args);
+  const nativeArgs = clientArgs(client, spec.args, undefined, undefined, room);
   const tick = async () => {
     if (stopping || active) return;
     const message = store.latestMessageId(session);
@@ -203,7 +205,7 @@ function background(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, ch
       args.push("--no-server", "-p", prompt, "--output-format", "stream-json",
         ...(conversation ? ["--conversation", conversation] : []));
     }
-    const proc = Bun.spawn([path, ...args], { cwd: spec.cwd, env, detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const proc = Bun.spawn([path, ...args], { cwd: spec.cwd, env: room.env, detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
     active = proc;
     // Both streaming clients identify the conversation in the first event.
     // Save it before the turn ends, even if the worker is later interrupted.
@@ -259,12 +261,16 @@ export async function runTerminal() {
   // silently start clients under each other's objective.
   const unit = store.join(client, spec.name, spec.goal);
   const root = mkdtempSync("/tmp/abg-"); // short enough for macOS Unix socket paths, mode 0700
-  const record: Session = { id: unit.id, pid: process.pid, socket: join(root, "pty"), mode: spec.mode };
+  const record: Session = {
+    id: unit.id, pid: process.pid, socket: join(root, "pty"), mode: spec.mode,
+    reminders: spec.mode === "terminal" && BUILTINS.includes(client),
+  };
   const file = join(spec.dir, "terminals", unit.session + ".json");
   const env = clientEnv(spec.dir, unit);
   symlinkSync(Bun.main, join(root, "abg"));
   env.PATH = root + ":" + process.env.PATH;
   env.PWD = spec.cwd;
+  const room = { root, env };
   let finished = false;
   let stopping = false;
   let child: ReturnType<typeof interactive> | ReturnType<typeof background>;
@@ -302,7 +308,7 @@ export async function runTerminal() {
         waiting.add(socket);
         stop();
       } else {
-        child.connect(socket, op, Number(cols), Number(rows));
+        child.connect(socket, op, Number(cols), Number(rows), cols);
       }
     }
     socket.on("data", handshake);
@@ -324,9 +330,9 @@ export async function runTerminal() {
     if (spec.kickoff === "driver") store.claim(unit.session);
     await new Promise<void>((ready, fail) => server.once("error", fail).listen(record.socket, ready));
     child = spec.mode === "background"
-      ? background(spec, env, finish, chat, store, unit.session)
-      : defer ? onFirstUse(spec, env, finish, chat, store, unit.session)
-      : interactive(spec, env, finish, chat, store, unit.session);
+      ? background(spec, room, finish, chat, store, unit.session)
+      : defer ? onFirstUse(spec, room, finish, chat, store, unit.session)
+      : interactive(spec, room, finish, chat, store, unit.session);
     process.on("SIGTERM", stop);
     process.on("SIGINT", stop);
     mkdirSync(join(spec.dir, "terminals"), { recursive: true, mode: 0o700 });

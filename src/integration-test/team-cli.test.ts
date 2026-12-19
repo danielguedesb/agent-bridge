@@ -246,7 +246,8 @@ exec sleep 30
       run(["team", "assign", second.id, "reviewer", "Read the tests", "tests"], a);
       expect(run(["team", "inbox"], b)[0].text).toContain("Read the tests");
       const updated = run(["team", "update", "Done"], b);
-      expect(updated.units[1]).toMatchObject({ status: "Done", files: ["tests"], capabilities: ["terminal", "types"] });
+      expect(updated).toEqual({ self: second.id, goal: "Fix checkout", driver: first.id, handoff: null });
+      expect(run(["team"], b).units[1]).toMatchObject({ status: "Done", files: ["tests"], capabilities: ["terminal", "types"] });
       run(["team", "send", first.id, "--pair"], b);
       expect(run(["team", "inbox"], a)[0].text).toBe("--pair");
       run(["team", "handoff", second.id, "Ready"], a);

@@ -5,32 +5,60 @@ import type { Socket } from "node:net";
 // even a member name. The model retrieves the task through its own inbox.
 const prompts = {
   codex: "Check team_status and team_inbox.",
-  agy: "Run abg team and abg team inbox.",
+  agy: "Check team_status and team_inbox.",
 };
 
 type Composer = keyof typeof prompts;
 
+export interface Unread {
+  count: number;
+  oldest: number;
+  latest: number;
+}
+
+export const WAKE = {
+  poll: 500, // Inbox and screen sampling.
+  quiet: 1200, // Pause after operator input before a paste.
+  echo: 2000, // Time for a paste to appear.
+  resume: 5000, // Pause after operator input before submitting a stranded reminder.
+  retry: [30_000, 120_000], // Pauses before the second and third reminder.
+  budget: 8, // Reminders per unit in one window.
+  window: 600_000,
+  waiting: 120_000, // An undeliverable reminder becomes visible after this long.
+};
+
+export type WakeTiming = typeof WAKE;
+
+// The native input row under the cursor, or undefined when it isn't on screen.
+function inputRow(screen: Terminal, client: Composer) {
+  if (!screen.modes.bracketedPasteMode) return;
+  const b = screen.buffer.active;
+  const line = (y: number) => b.getLine(b.baseY + y)?.translateToString(true) ?? "";
+  // A status or usage indicator can share the end of a divider.
+  const rule = (y: number) => /^─{12,}/.test(line(y).trimStart());
+  const y = b.cursorY;
+  if (y < 1 || y + 1 >= screen.rows || !rule(y - 1) || !rule(y + 1)) return;
+  const row = line(y);
+  const mark = client === "codex" ? "›" : ">";
+  if (row !== mark && !row.startsWith(mark + " ")) return;
+  return { b, line, y, row, content: row.slice(2) };
+}
+
 // Look only at the native input area, never a transcript match. Require the
 // same composer before paste and again with the exact echo before Enter.
 export function atPrompt(screen: Terminal, client: Composer, expected = "") {
-  if (!screen.modes.bracketedPasteMode) return false;
-  const b = screen.buffer.active;
-  const line = (y: number) => b.getLine(b.baseY + y)?.translateToString(true) ?? "";
-  const rule = (y: number) => /^─{12,}$/.test(line(y).trim());
-  const y = b.cursorY;
-  if (y < 1 || y + 1 >= screen.rows || !rule(y - 1) || !rule(y + 1)) return false;
-  const row = line(y);
-  const mark = client === "codex" ? "›" : ">";
-  if (row !== mark && !row.startsWith(mark + " ")) return false;
+  const input = inputRow(screen, client);
+  if (!input) return false;
+  const { b, line, y, row, content } = input;
   if (b.cursorX !== 2 + expected.length) return false;
-  const content = row.slice(2);
   if (expected) {
     if (content !== expected) return false;
   } else if (client === "agy") {
     // agy shows an initial mode hint until the first keystroke. The
     // shortcuts footer disappears for drafts, including after our paste.
+    // A narrow pane truncates the hint, and mode names can contain dashes.
     if (!line(y + 2).trimStart().startsWith("? for shortcuts")) return false;
-    if (content && !/^\w+ mode: .+ \(shift\+tab to cycle\)$/i.test(content)) return false;
+    if (content && !/^[\w-]+ mode: /i.test(content)) return false;
   } else {
     // Codex renders a dim example even on an empty line. Moving the cursor
     // to the beginning of a real draft must never make that draft eligible.
@@ -47,93 +75,230 @@ export function atPrompt(screen: Terminal, client: Composer, expected = "") {
   return true;
 }
 
-// The terminal owner survives dashboard detach and owns the delivery cursor.
+// A reminder follows from unread mail, never from an earlier attempt. The
+// same unread mail gets one reminder and a bounded number of retries. New
+// mail or a partial drain starts over. A rolling budget bounds a runaway
+// conversation between units.
+export function wakePolicy(timing: WakeTiming, now: number, launched?: Unread) {
+  let notified = launched?.latest ?? 0;
+  let mark = launched?.oldest ?? 0;
+  // A launch prompt was the first reminder for mail that was already waiting.
+  let attempts = launched?.count ? 1 : 0;
+  let retryAt = now + (timing.retry[0] ?? 0);
+  const recent: number[] = attempts ? [now] : [];
+  return {
+    check(mail: Unread, at: number) {
+      if (!mail.count || mail.latest > notified || mail.oldest !== mark) attempts = 0;
+      if (!mail.count) return { due: false, retry: false, state: "" };
+      while (recent.length && at - recent[0] >= timing.window) recent.shift();
+      const retry = attempts > 0;
+      if (attempts > timing.retry.length) {
+        return { due: false, retry, state: `stalled: ${mail.count} unread after ${attempts} reminders` };
+      }
+      if (retry && at < retryAt) return { due: false, retry, state: "" };
+      if (recent.length >= timing.budget) {
+        return { due: false, retry, state: `paused: ${timing.budget} reminders in ${Math.round(timing.window / 60_000)} min` };
+      }
+      return { due: true, retry, state: "" };
+    },
+    sent(mail: Unread, at: number) {
+      attempts++;
+      notified = Math.max(notified, mail.latest);
+      mark = mail.oldest;
+      retryAt = at + (timing.retry[attempts - 1] ?? 0);
+      recent.push(at);
+    },
+  };
+}
+
+interface WakeOptions {
+  /** Unread mail that a launch prompt already covers. */
+  launched?: Unread;
+  /** Publishes the delivery state for the operator. False asks for a retry. */
+  report?: (state: string) => boolean | void;
+  timing?: WakeTiming;
+}
+
+// The terminal owner survives dashboard detach and decides when to remind.
 // A reminder does not acknowledge messages. Only team_inbox removes them.
-export function watchInbox(client: string, screen: Terminal, latest: () => number,
-                           write: (bytes: string) => void, delivered = 0) {
+export function watchInbox(client: string, screen: Terminal, unread: () => Unread,
+                           write: (bytes: string) => void, options: WakeOptions = {}) {
+  const { report, timing = WAKE } = options;
+  const now = () => performance.now();
+  const policy = wakePolicy(timing, now(), options.launched);
+  const composer = client === "codex" || client === "agy" ? client : undefined;
   let listener: Socket | undefined;
+  let midTurn = false;
   let stopped = false;
   let ready = false;
-  let inputAt = performance.now();
+  let inputAt = now();
   let echoDeadline = 0;
+  // Our own reminder, from its paste until its Enter. Only this exact text is
+  // ever submitted, never a draft that merely reads the same.
+  let pending = "";
+  let pastedAt = 0;
+  let seen = false;
+  let blockedAt = 0;
+  let state = "";
   let agyBusy = false;
+  // A title without a state says nothing. The screen decides in that case.
   if (client === "agy") screen.onTitleChange(title => {
-    if (title.startsWith("Antigravity · ")) agyBusy = title !== "Antigravity · idle";
+    agyBusy = title.startsWith("Antigravity · ") && title !== "Antigravity · idle";
   });
 
-  // Give an already waiting team_inbox call time to drain the queue first.
-  // Check again after each screen flush to avoid waking on a consumed message.
-  function pending() {
-    try { return latest(); } catch { return 0; }
+  function tell(next: string) {
+    if (next === state) return;
+    try {
+      if (report?.(next) !== false) state = next;
+    } catch { /* Publish again on the next poll. */ }
   }
 
-  function tick() {
+  function blocked(mail: Unread) {
+    blockedAt ||= now();
+    const waited = now() - blockedAt;
+    // A new round replaces an earlier verdict at once.
+    if (waited < timing.waiting) return tell("");
+    const why = composer ? "busy, a draft or an unknown prompt" : "turn in progress or interrupted";
+    tell(`waiting ${Math.floor(waited / 60_000)}m: ${mail.count} unread, ${why}`);
+  }
+
+  function tick(mail: Unread) {
     if (stopped) return;
-    const message = pending();
-    if (message <= delivered || agyBusy) {
+    const verdict = policy.check(mail, now());
+    if (composer && pending) {
+      const text = inputRow(screen, composer)?.content;
+      if (text === pending) seen = true;
+      // Once its echo was visible, any other input has replaced our reminder.
+      // Before that, an empty prompt long after the paste means it was lost.
+      else if (text !== undefined
+          && (seen || (now() - pastedAt > 3 * timing.echo && atPrompt(screen, composer)))) {
+        pending = "";
+        echoDeadline = 0;
+      }
+    }
+    if (!mail.count) {
       ready = false;
       echoDeadline = 0;
-      return;
+      blockedAt = 0;
+      return tell("");
     }
-    if (client === "claude") {
-      if (!listener?.writable || listener.destroyed) { ready = false; return; }
-      if (!ready) { ready = true; return; }
-      listener.end("1");
-      listener = undefined;
-      delivered = message;
-      ready = false;
-      return;
-    }
-    if (client !== "codex" && client !== "agy") return;
-    const full = prompts[client] + " Continue the team task.";
-    const prompt = screen.cols >= full.length + 5 ? full : prompts[client];
-    if (performance.now() - inputAt < 1200 || screen.cols < prompt.length + 5) return;
-    if (echoDeadline) {
-      if (performance.now() > echoDeadline) { echoDeadline = 0; return; }
-      if (!atPrompt(screen, client, prompt)) {
+    if (composer && echoDeadline) {
+      if (agyBusy || now() > echoDeadline) {
+        echoDeadline = 0;
+        return;
+      }
+      if (!atPrompt(screen, composer, pending)) {
         // Allow slow repaints while the original empty prompt is still
         // visible. A menu, changed draft or busy client cancels submission.
-        if (!atPrompt(screen, client)) echoDeadline = 0;
+        if (!atPrompt(screen, composer)) echoDeadline = 0;
         return;
       }
       echoDeadline = 0;
-      delivered = message;
-      write("\r");
+      pending = "";
+      return write("\r");
+    }
+    if (composer && pending && !agyBusy && atPrompt(screen, composer, pending)) {
+      // A cancelled or late submit left our reminder in the composer. Finish
+      // that attempt once the operator has been away. Never clear a prompt.
+      if (now() - inputAt < timing.resume) {
+        ready = false;
+        return blocked(mail);
+      }
+      if (!ready) {
+        ready = true;
+        return;
+      }
+      ready = false;
+      blockedAt = 0;
+      pending = "";
+      // For new mail or a due retry, this is the next reminder.
+      if (verdict.due) policy.sent(mail, now());
+      return write("\r");
+    }
+    if (!verdict.due) {
+      ready = false;
+      blockedAt = 0;
+      return tell(verdict.state);
+    }
+    if (!composer) {
+      // A listener from a running turn carries the first reminder. A retry
+      // waits for the listener of a finished turn.
+      if (!listener?.writable || listener.destroyed || (verdict.retry && midTurn)) {
+        ready = false;
+        return blocked(mail);
+      }
+      // Give an already waiting team_inbox call time to drain the queue first.
+      if (!ready) {
+        ready = true;
+        return;
+      }
+      ready = false;
+      blockedAt = 0;
+      listener.end("1");
+      listener = undefined;
+      policy.sent(mail, now());
+      return tell("");
+    }
+    const full = prompts[composer] + " Continue the team task.";
+    const prompt = screen.cols >= full.length + 5 ? full : prompts[composer];
+    if (agyBusy || screen.cols < prompt.length + 5 || now() - inputAt < timing.quiet || !atPrompt(screen, composer)) {
+      ready = false;
+      return blocked(mail);
+    }
+    if (!ready) {
+      ready = true;
       return;
     }
-    if (!atPrompt(screen, client)) { ready = false; return; }
-    if (!ready) { ready = true; return; }
     ready = false;
-    echoDeadline = performance.now() + 2000;
+    blockedAt = 0;
+    policy.sent(mail, now());
+    tell("");
+    pending = prompt;
+    seen = false;
+    pastedAt = now();
+    echoDeadline = pastedAt + timing.echo;
     write("\x1b[200~" + prompt + "\x1b[201~");
+  }
+
+  // A locked database or an ending session keeps the current state.
+  function sample() {
+    try { return unread(); } catch { return undefined; }
   }
 
   function poll() {
     if (stopped) return;
-    // Flush outstanding writes before inspecting xterm. Poll only the
-    // database while idle, and allow multiple frames for a slow echo.
-    if (client !== "claude" && (ready || echoDeadline || pending() > delivered)) {
+    const again = () => {
+      if (!stopped) timer = setTimeout(poll, echoDeadline ? Math.min(100, timing.poll) : timing.poll);
+    };
+    const mail = sample();
+    // Flush outstanding writes before inspecting xterm, then read the inbox
+    // again so that a reminder never follows a drain. Poll only the database
+    // while idle, and allow multiple frames for a slow echo.
+    if (composer && (mail?.count || echoDeadline || pending)) {
       screen.write("", () => {
-        tick();
-        if (!stopped) timer = setTimeout(poll, echoDeadline ? 100 : 500);
+        const current = sample();
+        if (current) tick(current);
+        again();
       });
       return;
     }
-    if (client === "claude" && listener) tick();
-    timer = setTimeout(poll, 500);
+    if (mail) tick(mail);
+    again();
   }
-  let timer = setTimeout(poll, 500);
+  let timer = setTimeout(poll, timing.poll);
   return {
-    listen(socket: Socket) {
-      if (stopped || client !== "claude") return socket.end();
+    // Only Claude Code subscribes. Its hook says whether a turn is running.
+    listen(socket: Socket, turn = false) {
+      if (stopped || composer) return socket.end();
       listener?.end();
       listener = socket;
+      midTurn = turn;
       socket.once("close", () => { if (listener === socket) listener = undefined; });
       socket.resume();
     },
     input() {
-      if (client === "claude") return;
-      inputAt = performance.now();
+      if (!composer) return;
+      inputAt = now();
       ready = false;
       echoDeadline = 0;
     },

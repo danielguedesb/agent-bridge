@@ -31,6 +31,8 @@ export type Session = {
   clientPid?: number;
   socket: string;
   mode: Launch["mode"];
+  /** The owner reminds this client about new mail. */
+  reminders?: boolean;
   recovery?: "resume" | "fresh";
 };
 

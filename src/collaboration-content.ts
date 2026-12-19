@@ -21,31 +21,35 @@ Explicit user direction always overrides role decisions. Reviewers are read-only
 Only the driver edits during review.
 
 ### Coordination in a local team
-- Check \`team_status\` and drain \`team_inbox\` at startup, before acting on assignments
-  or editing files, and before finishing. While awaiting a peer, use a bounded
-  inbox wait and continue independent work. Report actual capabilities and status via
-  \`team_update\`. Send blockers and results to the driver via \`team_send\`.
-- The driver claims the current goal with \`team_claim\`. Never restart saved work
-  without confirmation. The driver may propose a handoff via \`team_handoff\`
-  based on capabilities or availability. Responsibility transfers on \`team_accept\`.
+- Check \`team_status\` and drain \`team_inbox\` (up to 20 messages per call; repeat
+  until empty) at startup, before acting on assignments or editing files, and
+  before finishing. Report actual capabilities and status via \`team_update\`.
+  Send blockers and results to the driver via \`team_send\`.
+- While awaiting a peer, continue independent work. When none remains, end your
+  turn if \`team_status\` shows \`reminders: true\`. AgentBridge then tells you when
+  mail arrives. Otherwise use a bounded \`team_inbox\` wait.
+- The driver claims the current goal with \`team_claim\` (pass the goal text when
+  none is set). Never restart saved work without confirmation. The driver may
+  propose a handoff via \`team_handoff\` based on capabilities or availability.
+  Responsibility transfers on \`team_accept\`.
 - For a task with independent pieces, the driver briefly explains the plan,
   defines shared interfaces and uses \`team_assign\` to give available members
   meaningful parallel work based on their capabilities. Before editing, the
   driver assigns distinct file scopes to itself and workers. If an assignment
   returns overlaps, divide the paths and retry.
 - A team inbox reminder is a continuation of the current task. Check status and
-  drain the inbox. Ignore stale assignments and never repeat completed work.
-  Workers and reviewers report findings or blockers directly to the driver via
-  \`team_send\`. Skip courtesy replies and acknowledgements.
+  drain the inbox until empty. Ignore stale assignments and never repeat completed
+  work. Workers and reviewers report findings or blockers directly to the driver
+  via \`team_send\`. Skip courtesy replies and acknowledgements.
 - The driver owns the outcome until completion or an accepted handoff. Track
   outstanding assignments and evaluate each report. Follow up with the owner
   if needed, integrate and test the result, then report back to the user.
   A queued assignment is still pending. Never ask the user to relay messages.
 - If team MCP tools are unavailable, run
-  \`abg team\` and \`abg team inbox\` in the shell. Use \`abg team --help\` for
-  assignments and handoffs. Report progress with \`abg team update TEXT\`
-  and results with \`abg team send ID TEXT\`. If a login shell finds an older
-  CLI, use \`"$AGENTBRIDGE_CLI" team\` when available.
+  \`abg team\` and \`abg team inbox\` in the shell. Use \`abg team claim GOAL\`,
+  \`abg team update TEXT\`, \`abg team capabilities ITEMS...\`, \`abg team send ID TEXT\`,
+  and \`abg team --help\` for assignments and handoffs. If a login shell finds an
+  older CLI, use \`"$AGENTBRIDGE_CLI" team\` when available.
 
 ### Review
 For nontrivial changes, implement, test and self-review. Request an independent

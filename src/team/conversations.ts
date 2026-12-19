@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { encodeClaudeProjectDir } from "../claude-session";
 import { findCodexRolloutFile } from "../thread-state";
-import { assignmentPrompt, clientArgs, DIR, SESSION } from "./clients";
+import { assignmentPrompt, clientArgs, DIR, SESSION, type Room } from "./clients";
 import { isConversationId, TeamStore } from "./store";
 
 function saved(path: string) {
@@ -41,7 +41,7 @@ export interface Conversation {
   started?(pid: number): void;
 }
 
-export function interactiveArgs(client: string, args: string[], chat: Conversation, prompt?: string) {
+export function interactiveArgs(client: string, args: string[], chat: Conversation, prompt?: string, room?: Room) {
   const { resume } = chat;
   if (client === "claude") {
     const id = resume ?? randomUUID();
@@ -51,6 +51,7 @@ export function interactiveArgs(client: string, args: string[], chat: Conversati
     const hook = { type: "command", command: 'exec "$AGENTBRIDGE_CLI" __claude_session' };
     // One background listener per foreground conversation. Claude queues the
     // reminder itself, preserving any active turn, approval or unsent draft.
+    // Stop does not fire after an interrupt, so each prompt subscribes again.
     const inbox = { hooks: [{
       type: "command", command: 'exec "$AGENTBRIDGE_CLI" __claude_inbox',
       async: true, asyncRewake: true, timeout: 604800,
@@ -58,6 +59,7 @@ export function interactiveArgs(client: string, args: string[], chat: Conversati
     return clientArgs(client, [...args, resume ? "--resume" : "--session-id", id], prompt, {
       hooks: {
         SessionStart: [{ matcher: "clear|resume", hooks: [hook] }, inbox],
+        UserPromptSubmit: [inbox],
         Stop: [inbox],
         StopFailure: [inbox],
         SessionEnd: [{ matcher: "prompt_input_exit|logout|other", hooks: [hook] }],
@@ -73,25 +75,28 @@ export function interactiveArgs(client: string, args: string[], chat: Conversati
     // The title callback sees the active conversation ID. Scope it to this
     // PTY and apply it after native permission selection. No global hooks.
     const settings = { title: { type: "command", command: '"$AGENTBRIDGE_CLI" __agy_title' } };
-    return [...clientArgs(client, ["--no-server", ...args]), "--settings", JSON.stringify(settings),
-      ...(resume ? ["--conversation", resume] : []), ...(prompt ? ["-i", prompt] : [])];
+    return clientArgs(client, ["--no-server", ...args, ...(resume ? ["--conversation", resume] : [])],
+      prompt, settings, room);
   }
   return clientArgs(client, args, prompt);
 }
 
 // Never pass hook input or message content over the socket. Only the original
 // Claude process can subscribe. A clean close supersedes a previous listener.
+// A listener from a prompt belongs to a running turn. It carries new mail but
+// no retry, so a long turn is never reported as a stalled one.
 export async function claudeInbox() {
   const session = process.env[SESSION];
   const dir = process.env[DIR];
   if (!dir || !isConversationId(session)) return;
   try {
     const event = await Bun.stdin.json();
-    if (event?.agent_id || !["SessionStart", "Stop", "StopFailure"].includes(event?.hook_event_name)) return;
+    const name = event?.hook_event_name;
+    if (event?.agent_id || !["SessionStart", "UserPromptSubmit", "Stop", "StopFailure"].includes(name)) return;
     const record = JSON.parse(readFileSync(join(dir, "terminals", session + ".json"), "utf8"));
     if (record.clientPid !== process.ppid) return;
     const socket = createConnection(record.socket);
-    socket.once("connect", () => socket.write("inbox\n"));
+    socket.once("connect", () => socket.write(name === "UserPromptSubmit" ? "inbox turn\n" : "inbox\n"));
     socket.on("error", () => socket.destroy());
     socket.once("data", data => {
       if (data.toString() === "1") {

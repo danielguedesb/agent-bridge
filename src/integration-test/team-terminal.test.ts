@@ -1174,8 +1174,19 @@ if (unit.startsWith("codex")) {
       transcript(".claude", "projects", encodeClaudeProjectDir(initial.cwd), id + ".jsonl");
     }
     expect(new Set(Object.values(ids)).size).toBe(6);
+    // Each agy loads the team tools from its own private plugin, bound to its own session.
+    const staged = ["agy", "agy-2"].map(unit => {
+      const args = nativeArgs(unit);
+      const path = join(args[args.indexOf("--add-dir") + 1], ".agents", "plugins", "agentbridge", "mcp_config.json");
+      return { path, session: JSON.parse(readFileSync(path, "utf8")).mcpServers.team.env.AGENTBRIDGE_TEAM_SESSION as string };
+    });
+    expect(new Set(staged.map(plugin => plugin.path)).size).toBe(2);
+    expect(new Set(staged.map(plugin => plugin.session)).size).toBe(2);
+    const terminals = join(listWorkspaces(root)[0].dir, "terminals");
+    for (const plugin of staged) expect(existsSync(join(terminals, plugin.session + ".json"))).toBeTrue();
     await command("add", "agy", "--detach");
     await command("stop");
+    await waitFor(() => staged.every(plugin => !existsSync(plugin.path)), "private plugins to be removed");
     for (const unit of units) rmSync(join(dir, unit + ".starts"));
     await command("start", "--detach");
     await waitFor(ready, "all six saved conversations to reopen");
@@ -1183,7 +1194,8 @@ if (unit.startsWith("codex")) {
     for (const unit of units) {
       const args = nativeArgs(unit);
       const flag = unit.startsWith("claude") ? "--resume" : unit.startsWith("codex") ? "resume" : "--conversation";
-      expect(args.slice(-2)).toEqual([flag, ids[unit]]);
+      // agy's team plugin and session settings follow its conversation.
+      expect(args.slice(args.indexOf(flag), args.indexOf(flag) + 2)).toEqual([flag, ids[unit]]);
       if (flag === "resume") expect(args).not.toContain("--no-daemon");
       expect(args).not.toContain("--last");
       expect(args).not.toContain("--continue");
@@ -1254,7 +1266,8 @@ if (id === "claude") {
       log(msg.sender);
       if (++replies === 2) team("send", "agy", "private-verification");
     }
-    event = event === "SessionStart" ? "StopFailure" : "Stop";
+    // A woken turn subscribes from its prompt before it ends.
+    event = event === "SessionStart" ? "UserPromptSubmit" : event === "UserPromptSubmit" ? "StopFailure" : "Stop";
   }
 } else {
   const agy = id === "agy";
@@ -1298,7 +1311,7 @@ if (id === "claude") {
       await waitFor(() => log("claude").length === 3, "reviews and follow-up to reach driver", 14000);
       expect(log("claude").sort()).toEqual(["agy", "agy", "codex"]);
       expect(log("codex")).toEqual([expect.stringContaining("team_inbox")]);
-      expect(log("agy")).toEqual([expect.stringContaining("abg team inbox"), expect.stringContaining("abg team inbox")]);
+      expect(log("agy")).toEqual([expect.stringContaining("team_inbox"), expect.stringContaining("team_inbox")]);
       expect(JSON.stringify(agents.map(log))).not.toContain("private-");
       expect(store.status().units.map(u => u.unread)).toEqual([0, 0, 0]);
     } finally {
@@ -1314,7 +1327,13 @@ if (id === "claude") {
     const status = JSON.parse(await command("start", "agy", "claude", "codex", "agy", "--detach"));
     expect(status.units.map((unit: { id: string }) => unit.id)).toEqual(["agy", ...peers]);
     await waitFor(() => existsSync(join(dir, "agy.starts")), "first client to launch");
-    expect(nativeArgs("agy")).toEqual(["--dangerously-skip-permissions", "--no-server", "--settings", expect.any(String)]);
+    // The requested bypass covers the team tools. agy loads them from a private plugin.
+    expect(nativeArgs("agy")).toEqual(["--dangerously-skip-permissions", "--no-server",
+      "--add-dir", expect.stringMatching(/^\/tmp\/abg-[^/]+\/agy$/), "--settings", expect.any(String)]);
+    expect(JSON.parse(nativeArgs("agy")[5]).permissions).toEqual({ allow: ["mcp(agentbridge_team/*)"] });
+    const plugin = join(nativeArgs("agy")[3], ".agents", "plugins", "agentbridge", "mcp_config.json");
+    expect(Object.keys(JSON.parse(readFileSync(plugin, "utf8")).mcpServers.team.env).sort())
+      .toEqual(["AGENTBRIDGE_TEAM_DIR", "AGENTBRIDGE_TEAM_SESSION"]);
     const room = listWorkspaces(root)[0];
     const store = new TeamStore(room.dir);
     const driver = store.join("driver");
@@ -1335,9 +1354,14 @@ if (id === "claude") {
       for (const id of peers) {
         const args = nativeArgs(id);
         const prompt = args.at(-1)!;
-        expect(prompt).toContain(id === "agy-2" ? "abg team inbox" : "team_inbox");
+        expect(prompt).toContain("team_inbox");
+        // agy keeps a shell fallback for when its team tools are missing.
+        expect(prompt.includes("abg team inbox")).toBe(id === "agy-2");
         expect(prompt).toContain("Reviews are read-only");
-        if (id === "agy-2") expect(args).toEqual(["--dangerously-skip-permissions", "--no-server", "--settings", expect.any(String), "-i", prompt]);
+        if (id === "agy-2") {
+          expect(args).toEqual(["--dangerously-skip-permissions", "--no-server",
+            "--add-dir", expect.any(String), "--settings", expect.any(String), "-i", prompt]);
+        }
         expect(args.join(" ")).not.toContain("private-");
         expect(args).toContain(id === "codex" ? "--yolo" : "--dangerously-skip-permissions");
         store.assign(driver.session, id, "reviewer", [], "private-reassignment");
@@ -1363,7 +1387,13 @@ if (id === "claude") {
     const socket = attach(records.find(session => session.id === "agy")!, bytes => { output += bytes; }, () => {}, 90, 25);
     try {
       await waitFor(() => output.includes("ready-agy"), "opened shell");
-      expect(nativeArgs("agy")).toEqual(["--no-server", "--settings", expect.any(String)]);
+      // team_status passes this on, so a watched client can end its turn while
+      // it waits. A custom executable checks its inbox for itself.
+      expect(Object.fromEntries(records.map(record => [record.id, record.reminders])))
+        .toEqual({ probe: false, agy: true, "agy-2": true });
+      expect(nativeArgs("agy")).toEqual(["--no-server", "--add-dir", expect.any(String), "--settings", expect.any(String)]);
+      // Native permissions apply to the team tools as well.
+      expect(JSON.parse(nativeArgs("agy")[4]).permissions).toBeUndefined();
       socket.write("operator input\r");
       await waitFor(() => existsSync(join(dir, "agy.input")) && !!readFileSync(join(dir, "agy.input"), "utf8"), "interactive input");
       expect(readFileSync(join(dir, "agy.input"), "utf8").trim()).toBe("operator input");

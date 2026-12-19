@@ -67,4 +67,10 @@ describe("agents contract (read-only)", () => {
       isFreshAgentsMdContract("<!-- AgentBridge:start -->\nold\n<!-- AgentBridge:end -->"),
     ).toBe(false);
   });
+
+  test("checked-in AGENTS.md and CLAUDE.md stay in sync with generated collaboration content", () => {
+    const repoRoot = join(import.meta.dir, "..", "..");
+    expect(checkAgentsMdContract(repoRoot).fresh).toBe(true);
+    expect(isFreshAgentsMdContract(readFileSync(join(repoRoot, "CLAUDE.md"), "utf-8"))).toBe(true);
+  });
 });

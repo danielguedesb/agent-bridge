@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -15,6 +15,7 @@ function teamFile(dir: string, classic: boolean) {
 }
 
 const MAX_PENDING = 100;
+const BUSY_TIMEOUT_MS = 3000;
 export const MAX_TEXT = 4000;
 
 export function isConversationId(value: unknown): value is string {
@@ -29,6 +30,7 @@ export interface Unit {
   task: string;
   files: string[];
   unread: number;
+  wake: string;
   capabilities: string[];
 }
 
@@ -61,7 +63,8 @@ interface Leadership {
 
 function checkText(value: unknown, limit = MAX_TEXT): asserts value is string {
   if (typeof value !== "string" || !value.trim() || value.length > limit || value.includes("\0")) {
-    throw new Error(`Expected 1–${limit} characters of text.`);
+    const length = typeof value === "string" ? ` Received ${value.length}.` : "";
+    throw new Error(`Expected 1–${limit} characters of nonblank text without null bytes.${length}`);
   }
 }
 
@@ -118,11 +121,11 @@ export class TeamStore {
     this.db = new Database(path, { readwrite: true, create: false });
     try {
       this.db.exec(`
-        PRAGMA busy_timeout = 3000;
+        PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};
         PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS units (
           session TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, client TEXT NOT NULL,
-          pid INTEGER NOT NULL, status TEXT NOT NULL DEFAULT ''
+          pid INTEGER NOT NULL, status TEXT NOT NULL DEFAULT '', wake TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS conversations (
           slot TEXT PRIMARY KEY, member TEXT NOT NULL, client TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -135,7 +138,6 @@ export class TeamStore {
           nominee TEXT REFERENCES units(session) ON DELETE SET NULL,
           proposal TEXT, lastChange TEXT
         );
-        INSERT OR IGNORE INTO leadership (singleton) VALUES (1);
         CREATE TABLE IF NOT EXISTS capabilities (
           session TEXT PRIMARY KEY REFERENCES units(session) ON DELETE CASCADE,
           items TEXT NOT NULL
@@ -150,6 +152,14 @@ export class TeamStore {
         );
         CREATE INDEX IF NOT EXISTS inbox ON messages(recipient, id);
       `);
+      // Old rooms can be opened by several owners at once. Serialize the
+      // column check and migration so only the first opener runs ALTER.
+      this.db.transaction(() => {
+        this.db.run("INSERT OR IGNORE INTO leadership (singleton) VALUES (1)");
+        if (!this.db.query("SELECT 1 FROM pragma_table_info('units') WHERE name = 'wake'").get()) {
+          this.db.exec("ALTER TABLE units ADD COLUMN wake TEXT NOT NULL DEFAULT ''");
+        }
+      }).immediate();
     } catch (error) {
       this.db.close();
       throw error;
@@ -209,11 +219,17 @@ export class TeamStore {
 
   private writeGoal(text: string) {
     checkText(text);
-    if (text === this.goal()) return;
+    const previous = this.goal();
+    if (text === previous) return;
     this.db.run("INSERT OR REPLACE INTO goal VALUES (1, ?)", [text]);
     this.db.run("DELETE FROM assignments");
     this.db.run("UPDATE leadership SET nominee = NULL, proposal = NULL");
     this.db.run("UPDATE units SET status = ''");
+    // Mail and its delivery status belong to the goal they arose under. A
+    // first goal replaces none.
+    if (previous === null) return;
+    this.db.run("DELETE FROM messages");
+    this.db.run("UPDATE units SET wake = ''");
   }
 
   setGoal(text: string) {
@@ -268,7 +284,7 @@ export class TeamStore {
   private roster(): Unit[] {
     type Row = Omit<Unit, "files" | "capabilities"> & { files: string; capabilities: string };
     return this.db.query<Row, []>(`
-      SELECT u.id, u.client, u.status, coalesce(a.role, 'unassigned') AS role,
+      SELECT u.id, u.client, u.status, u.wake, coalesce(a.role, 'unassigned') AS role,
         coalesce(a.task, '') AS task, coalesce(a.files, '[]') AS files,
         coalesce(c.items, '[]') AS capabilities,
         (SELECT count(*) FROM messages WHERE recipient = u.session) AS unread
@@ -277,17 +293,27 @@ export class TeamStore {
     `).all().map(row => ({ ...row, files: JSON.parse(row.files), capabilities: JSON.parse(row.capabilities) }));
   }
 
+  private overview(session?: string) {
+    const members = this.members();
+    const self = session === undefined ? undefined : this.requireUnit(session).id;
+    const { driver, nominee, proposal, lastChange } = this.leadership();
+    return {
+      self, goal: this.goal(),
+      driver: members.find(row => row.session === driver)?.id ?? null,
+      handoff: driver && nominee && proposal ? JSON.parse(proposal) as Handoff : null,
+      lastHandoff: lastChange ? JSON.parse(lastChange) as Handoff : null,
+    };
+  }
+
   status(session?: string) {
+    return this.db.transaction(() => ({ ...this.overview(session), units: this.roster() })).immediate();
+  }
+
+  // Avoid loading every assignment and inbox count for a mutation response.
+  acknowledgement(session: string) {
     return this.db.transaction(() => {
-      const members = this.members();
-      const self = session === undefined ? undefined : this.requireUnit(session).id;
-      const { driver, nominee, proposal, lastChange } = this.leadership();
-      return {
-        self, goal: this.goal(), units: this.roster(),
-        driver: members.find(row => row.session === driver)?.id ?? null,
-        handoff: driver && nominee && proposal ? JSON.parse(proposal) as Handoff : null,
-        lastHandoff: lastChange ? JSON.parse(lastChange) as Handoff : null,
-      };
+      const { self, goal, driver, handoff } = this.overview(session);
+      return { self, goal, driver, handoff };
     }).immediate();
   }
 
@@ -419,6 +445,29 @@ export class TeamStore {
     return this.db.query<{ latest: number }, [string]>(
       "SELECT coalesce(max(id), 0) AS latest FROM messages WHERE recipient = ?",
     ).get(session)!.latest;
+  }
+
+  unread(session: string): { count: number; oldest: number; latest: number } {
+    this.requireUnit(session);
+    return this.db.query<{ count: number; oldest: number; latest: number }, [string]>(`
+      SELECT count(*) AS count, coalesce(min(id), 0) AS oldest, coalesce(max(id), 0) AS latest
+      FROM messages WHERE recipient = ?
+    `).get(session)!;
+  }
+
+  // Don't delay PTY input behind another writer. The owner retries skipped
+  // writes on its next poll. SQLite counts matching rows even if unchanged.
+  setWake(session: string, wake: string): boolean {
+    this.db.exec("PRAGMA busy_timeout = 0");
+    try {
+      return this.db.query("UPDATE units SET wake = substr(?, 1, 120) WHERE session = ?")
+        .run(wake, session).changes > 0;
+    } catch (error) {
+      if (error instanceof SQLiteError && error.code?.startsWith("SQLITE_BUSY")) return false;
+      throw error;
+    } finally {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    }
   }
 
   async inbox(session: string, waitSeconds: unknown = 0, active: () => boolean = () => true) {
