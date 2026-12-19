@@ -407,8 +407,11 @@ export class TeamStore {
     }).immediate();
   }
 
-  hasAssignment(session: string): boolean {
-    return !!this.db.query("SELECT 1 FROM assignments WHERE session = ?").get(session);
+  // An unopened nominee must be able to accept a handoff. A general
+  // announcement alone should not start every client in a room.
+  hasPendingWork(session: string): boolean {
+    return !!this.db.query(`SELECT 1 FROM assignments WHERE session = ?
+      UNION ALL SELECT 1 FROM leadership WHERE nominee = ? AND driver IS NOT NULL`).get(session, session);
   }
 
   latestMessageId(session: string): number {

@@ -33,8 +33,14 @@ Only the driver edits during review.
   meaningful parallel work based on their capabilities. Before editing, the
   driver assigns distinct file scopes to itself and workers. If an assignment
   returns overlaps, divide the paths and retry.
-- Workers stay within scope, run relevant checks and send results to the driver.
-  The driver integrates and tests the whole change.
+- A team inbox reminder is a continuation of the current task. Check status and
+  drain the inbox. Ignore stale assignments and never repeat completed work.
+  Workers and reviewers report findings or blockers directly to the driver via
+  `team_send`. Skip courtesy replies and acknowledgements.
+- The driver owns the outcome until completion or an accepted handoff. Track
+  outstanding assignments and evaluate each report. Follow up with the owner
+  if needed, integrate and test the result, then report back to the user.
+  A queued assignment is still pending. Never ask the user to relay messages.
 - If team MCP tools are unavailable, run
   `abg team` and `abg team inbox` in the shell. Use `abg team --help` for
   assignments and handoffs. Report progress with `abg team update TEXT`

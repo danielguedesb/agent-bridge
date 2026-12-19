@@ -16,8 +16,8 @@ let dir: string;
 let root: string;
 let env: NodeJS.ProcessEnv;
 
-async function waitFor(condition: () => boolean, label: string) {
-  const end = Date.now() + 5000;
+async function waitFor(condition: () => boolean, label: string, timeout = 5000) {
+  const end = Date.now() + timeout;
   while (!condition()) {
     if (Date.now() > end) throw new Error("Timeout waiting for " + label);
     await Bun.sleep(30);
@@ -1214,6 +1214,98 @@ while read -r line; do :; done
     } finally { socket.destroy(); }
     expect(readFileSync(join(dir, "agy-3.args"), "utf8")).toContain("--dangerously-skip-permissions");
   }, 10000);
+
+  test("opened teammates pick up reviews and follow-ups, then wake their driver without another user request", async () => {
+    // All three are native PTY processes in the room. Mimic the foreground
+    // Claude hooks and the other clients' interactive composers, without APIs.
+    stubInteractiveClients(`exec "${process.execPath}" "$HOME/client.mjs" "$@"`);
+    writeFileSync(join(dir, "client.mjs"), String.raw`
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+const id = process.env.AGENTBRIDGE_UNIT;
+const cli = process.env.AGENTBRIDGE_CLI;
+const team = (...args) => {
+  const result = Bun.spawnSync([process.execPath, cli, "team", ...args]);
+  if (result.exitCode) throw Error(result.stderr.toString());
+  return JSON.parse(result.stdout.toString());
+};
+const log = (data) => appendFileSync(process.env.HOME + "/" + id + ".log", data + "\n");
+const ready = () => writeFileSync(process.env.HOME + "/" + id + ".ready", "");
+if (id === "claude") {
+  const settings = JSON.parse(process.argv[process.argv.indexOf("--settings") + 1]);
+  team("claim", "Test the review loop");
+  const peers = ["codex", "agy"];
+  while (!peers.every(p => existsSync(process.env.HOME + "/" + p + ".ready"))) await Bun.sleep(20);
+  for (const peer of peers) {
+    team("assign", peer, "reviewer", "private-brief");
+    team("send", peer, "private-details");
+  }
+  let replies = 0;
+  let event = "SessionStart";
+  for (;;) {
+    const hook = settings.hooks[event].at(-1).hooks[0];
+    if (!hook.asyncRewake || !hook.async) throw Error("missing inbox listener");
+    const child = Bun.spawn(["/bin/sh", "-c", hook.command], {
+      stdin: Buffer.from(JSON.stringify({ hook_event_name: event })), stderr: "pipe"
+    });
+    if (await child.exited !== 2) break;
+    const prompt = await new Response(child.stderr).text();
+    if (!prompt.includes("team_inbox") || prompt.includes("private-")) throw Error("unexpected wake");
+    for (const msg of team("inbox")) {
+      log(msg.sender);
+      if (++replies === 2) team("send", "agy", "private-verification");
+    }
+    event = event === "SessionStart" ? "StopFailure" : "Stop";
+  }
+} else {
+  const agy = id === "agy";
+  const rule = "─".repeat(90);
+  const draw = (value = "") => {
+    const prompt = agy ? "> " : "› ";
+    const placeholder = agy || value ? "" : "\x1b[2mAsk Codex to do anything\x1b[0m";
+    process.stdout.write("\x1b[?2004h\x1b[2J\x1b[H" + rule + "\r\n" + prompt + value + placeholder +
+      "\r\n" + rule + "\r\n? for shortcuts\x1b[2;" + (3 + value.length) + "H");
+  };
+  process.stdin.setRawMode(true);
+  let draft = "";
+  process.stdin.on("data", chunk => {
+    const input = chunk.toString();
+    if (input === "\r" && draft) {
+      log(draft);
+      draft = "";
+      const messages = team("inbox");
+      if (messages.length) team("send", "claude", "private-review");
+      draw();
+    } else {
+      draft = input.replace("\x1b[200~", "").replace("\x1b[201~", "");
+      setTimeout(() => draw(draft), 320);
+    }
+  });
+  draw();
+  ready();
+}
+`);
+    await command("start", "claude", "codex", "agy", "--detach");
+    const room = listWorkspaces(root)[0];
+    const records = sessions(room.dir);
+    const agents = ["codex", "agy"];
+    const sockets = agents.map(id => attach(records.find(r => r.id === id)!, () => {}, () => {}, 90, 25));
+    const store = new TeamStore(room.dir);
+    const log = (id: string) => {
+      const file = join(dir, id + ".log");
+      return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
+    };
+    try {
+      await waitFor(() => log("claude").length === 3, "reviews and follow-up to reach driver", 14000);
+      expect(log("claude").sort()).toEqual(["agy", "agy", "codex"]);
+      expect(log("codex")).toEqual([expect.stringContaining("team_inbox")]);
+      expect(log("agy")).toEqual([expect.stringContaining("abg team inbox"), expect.stringContaining("abg team inbox")]);
+      expect(JSON.stringify(agents.map(log))).not.toContain("private-");
+      expect(store.status().units.map(u => u.unread)).toEqual([0, 0, 0]);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      store.close();
+    }
+  }, 20000);
 
   test("unopened interactive peers launch once on assignment, never on a message or resize", async () => {
     stubInteractiveClients();

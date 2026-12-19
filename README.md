@@ -42,7 +42,7 @@ abg stop --room tests                    # Stop its processes and keep the work
 
 Run the same `abg start` command after an IDE restart. It reconnects to running clients and adds only missing copies. After a stop or reboot, Claude Code, Codex and agy can [reopen their own saved chats](docs/LOCAL-ROOMS.md#reopen-a-conversation). Other clients start fresh. The room keeps its files, lineup and goal.
 
-The driver assigns separate files to workers or requests a read-only review. Reviewers follow that instruction using their native permissions. Other built-in clients start when assigned or opened. Check their terminals for trust prompts. An already-open client may need a reminder to check its inbox.
+Give one agent the task. It coordinates workers, requests read-only reviews and collects the results. AgentBridge [wakes the built-in clients](docs/LOCAL-ROOMS.md#when-clients-start) for assignments, replies and follow-ups, even with the dashboard detached. You still handle native trust and permission prompts.
 
 New rooms start in your current directory. Rooms in the same checkout share uncommitted changes and branch switches. For an isolated branch and worktree, run `abg start --room release --worktree`. Existing rooms reopen where you left them.
 

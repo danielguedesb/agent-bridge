@@ -6,8 +6,9 @@ import { randomUUID } from "node:crypto";
 import { Terminal } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { atomicWriteJson } from "../atomic-json";
-import { assignmentPrompt, clientArgs, clientEnv, kickoff } from "./clients";
+import { assignmentPrompt, BUILTINS, clientArgs, clientEnv, kickoff } from "./clients";
 import { interactiveArgs, recoverConversation, type Conversation } from "./conversations";
+import { watchInbox } from "./inbox-wake";
 import { isConversationId, TeamStore } from "./store";
 import { trackDisplayModes } from "./pane";
 import type { Launch, Session } from "./sessions";
@@ -65,7 +66,8 @@ async function stopClient(proc: Bun.Subprocess) {
 // One process owns the PTY and its screen between dashboard connections.
 // No transcript or keyboard input is persisted. An attached terminal gets
 // a screen snapshot followed by the raw native byte stream.
-function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, chat: Conversation, assigned = false) {
+function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, chat: Conversation,
+                     store: TeamStore, session: string, assigned = false) {
   const { client, path } = spec;
   const size = spec.size ?? { cols: 120, rows: 36 };
   const screen = new Terminal({ ...size, allowProposedApi: true, scrollback: 1000 });
@@ -77,6 +79,8 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
   const prompt = assigned
     ? assignmentPrompt(client)
     : spec.kickoff ? kickoff(client, spec.kickoff === "driver") : undefined;
+  const latest = () => store.latestMessageId(session);
+  const initial = prompt ? latest() : 0;
   const proc = Bun.spawn([path, ...interactiveArgs(client, spec.args, chat, prompt)], {
     cwd: spec.cwd, env,
     terminal: {
@@ -91,9 +95,13 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
   // A metadata write failure must not strand an already-running process.
   try { chat.started?.(proc.pid); } catch { /* The original chat link still applies. */ }
   const tty = proc.terminal!;
+  const wake = BUILTINS.includes(client)
+    ? watchInbox(client, screen, latest, bytes => { if (!tty.closed) tty.write(bytes); }, initial)
+    : undefined;
   let stopping = false;
   screen.onData(reply => { if (!viewer && !tty.closed) tty.write(reply); });
   void proc.exited.then(() => {
+    wake?.stop();
     viewer?.end();
     tty.close();
     screen.dispose();
@@ -102,12 +110,15 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
   return {
     stop() {
       stopping = true;
+      wake?.stop();
       void stopClient(proc).then(finish);
     },
     connect(socket: Socket, op: string, width: number, height: number) {
+      if (op === "inbox" && wake) return wake.listen(socket);
       if (op !== "open" && op !== "resize") return socket.end();
       if ((screen.cols !== width || screen.rows !== height)
         && Number.isInteger(width) && width > 1 && width < 1000 && Number.isInteger(height) && height > 1 && height < 500) {
+        wake?.input();
         screen.resize(width, height);
         tty.resize(width, height);
       }
@@ -120,7 +131,11 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
           + (display.cursorVisible ? "" : "\x1b[?25l")
           + (display.sgrMouse ? "\x1b[?1006h" : "");
       });
-      socket.on("data", data => { if (viewer === socket && !tty.closed) tty.write(data); });
+      socket.on("data", data => {
+        if (viewer !== socket || tty.closed) return;
+        wake?.input();
+        tty.write(data);
+      });
       socket.once("close", () => {
         if (viewer === socket) {
           viewer = undefined;
@@ -131,16 +146,16 @@ function interactive(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, c
   };
 }
 
-// Give an unopened client one native first turn on a driver assignment.
-// Never inject peer text or keystrokes into a live interactive terminal.
+// The first assignment can use a native launch prompt. After launch the
+// terminal owner watches this same session for follow-ups.
 function onFirstUse(spec: Launch, env: NodeJS.ProcessEnv, finish: () => void, chat: Conversation, store: TeamStore, session: string) {
   let running: ReturnType<typeof interactive> | undefined;
   const start = (open: boolean) => {
     if (running) return running;
-    const assigned = store.hasAssignment(session);
+    const assigned = store.hasPendingWork(session);
     if (!open && !assigned) return;
     clearInterval(timer);
-    running = interactive(spec, env, finish, chat, assigned);
+    running = interactive(spec, env, finish, chat, store, session, assigned);
     return running;
   };
   const timer = setInterval(() => {
@@ -311,7 +326,7 @@ export async function runTerminal() {
     child = spec.mode === "background"
       ? background(spec, env, finish, chat, store, unit.session)
       : defer ? onFirstUse(spec, env, finish, chat, store, unit.session)
-      : interactive(spec, env, finish, chat);
+      : interactive(spec, env, finish, chat, store, unit.session);
     process.on("SIGTERM", stop);
     process.on("SIGINT", stop);
     mkdirSync(join(spec.dir, "terminals"), { recursive: true, mode: 0o700 });

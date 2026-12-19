@@ -32,7 +32,7 @@ abg start --room potato claude codex agy agy
 
 Client names specify minimum counts. Repeating the command adds only missing clients. A shorter list keeps existing extras. To append another Antigravity client, use `abg add --room potato agy` or **+** on the dashboard. Both update the saved room lineup. The optional `--save` flag on `abg start` sets a project template for new rooms. Neither kind of lineup saves full-access permission settings.
 
-The first Claude Code client starts immediately. Without a launch goal, the other built-in clients start when you open them or the driver assigns them work. On assignment, a fixed startup prompt asks the client to read its own inbox.
+The first Claude Code client starts immediately. Without a launch goal, the other built-in clients start when you open them, assign them work or propose a handoff. [Inbox reminders](../LOCAL-ROOMS.md#when-clients-start) also reach running teammates and bring their results back to the driver. Native permission requests still need your attention.
 
 On the dashboard, click a room, then an agent, and press **Enter** to open it. Click **N New room**, **+ Add agent** or **G Goal** in the footer where space allows. Press **?** for shortcuts and **Esc** or **?** to close help.
 

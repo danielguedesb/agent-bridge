@@ -79,6 +79,11 @@ async function main(command: string | undefined, restArgs: string[]) {
   }
 
   switch (command) {
+    case "__claude_inbox": {
+      const { claudeInbox } = await import("./team/conversations");
+      await claudeInbox();
+      break;
+    }
     case "__claude_session":
     case "__agy_title": {
       const { nativeSessionUpdate } = await import("./team/conversations");

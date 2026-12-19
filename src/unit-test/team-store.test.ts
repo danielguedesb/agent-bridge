@@ -74,9 +74,11 @@ describe("pair team", () => {
     expect(() => peer.handoff(c.session, b.id, "self promotion")).toThrow("Only");
     store.handoff(a.session, b.id, "Use your debugger");
     expect(peer.status()).toMatchObject({ driver: a.id, handoff: { from: a.id, to: b.id, reason: "Use your debugger" } });
+    expect(peer.hasPendingWork(b.session)).toBe(true);
     expect(() => peer.accept(c.session)).toThrow("No pending");
     expect((await peer.inbox(b.session))[0].text).toContain("Use your debugger");
     peer.accept(b.session);
+    expect(peer.hasPendingWork(b.session)).toBe(false);
     expect(store.status()).toMatchObject({ driver: b.id, handoff: null, lastHandoff: { from: a.id, to: b.id, reason: "Use your debugger" } });
     expect((await store.inbox(a.session))[0].text).toContain("Accepted");
     expect(() => store.assign(a.session, c.id, "reviewer", [], "review")).toThrow("Only");
@@ -94,7 +96,7 @@ describe("pair team", () => {
     store.assign(a.session, a.id, "worker", ["src/"], "Refactor");
     const result = store.assign(a.session, b.id, "worker", ["./src\\index.ts", "src/index.ts"], "Wire entrypoint");
     expect(result).toEqual({ assigned: null, overlaps: [{ id: a.id, files: ["src"] }] });
-    expect(peer.hasAssignment(b.session)).toBe(false);
+    expect(peer.hasPendingWork(b.session)).toBe(false);
     expect(peer.latestMessageId(b.session)).toBe(0);
     expect(store.assign(a.session, b.id, "worker", ["src-other/"], "Other code")).toEqual({ assigned: b.id, overlaps: [] });
     expect(store.assign(a.session, c.id, "reviewer", ["src/index.ts"], "Check imports")).toEqual({ assigned: c.id, overlaps: [] });

@@ -35,7 +35,13 @@ For **new rooms** without an explicit lineup, AgentBridge uses the project's tem
 
 ### When clients start
 
-In a new `potato` room with the four clients above, Claude Code starts immediately. The others appear in the sidebar and start when you open them or the driver assigns them a task. On assignment, AgentBridge passes a fixed prompt through the client's native command-line arguments asking it to check its own inbox. The client retrieves the task from the team. AgentBridge never types a teammate's message into an interactive terminal.
+In a new `potato` room with the four clients above, Claude Code starts immediately. The others appear in the sidebar and start when you open them, the driver assigns a task or the driver proposes a handoff. Use `team_assign` to start work on an unopened client. Ordinary messages wait in its inbox until it starts.
+
+Once running, each managed Claude Code, Codex or agy session watches its own inbox, even when you detach. New messages can start a turn and use provider quota. The driver receives results the same way as the reviewers receive assignments. Opening a terminal, switching agents or resuming a saved chat keeps delivery active.
+
+- A new client can receive a fixed inbox reminder as its launch prompt. Claude Code uses its native `asyncRewake` hooks for later reminders.
+- For Codex and agy, AgentBridge waits for a recognized, empty prompt. It pastes a fixed reminder and checks the exact text before pressing Enter. Typing or resizing cancels submission. Peer text stays in the inbox until the agent reads it.
+- One reminder can cover multiple messages. An unread count means the client still needs to read them. AgentBridge does not repeatedly submit prompts for the same unread messages.
 
 This behavior applies to new interactive `claude`, `codex` and `agy` teammates when you omit `--goal`. Clients with [linked conversations](#reopen-a-conversation) can resume immediately. In a new room, `--goal "Fix checkout"` makes the first client the driver and starts the interactive built-ins with initial prompts. A saved goal alone starts no work. Other executables and `abg run` start immediately. Use [background workers](#background-workers) to run noninteractive turns on new messages.
 
@@ -154,7 +160,7 @@ If two workers would own overlapping paths in the same room, the driver gets `as
 
 If a login shell finds an older installation of `abg`, run `"$AGENTBRIDGE_CLI" team` inside the client to use the room's executable.
 
-**If an unread count stays put**, click the agent's name in the sidebar. An already-open client at an idle prompt may need a reminder such as “Check your team inbox and report back.” If the client is waiting for permission, review the request and approve or decline it yourself.
+**If an unread count stays put**, click the agent's name and check for a login, trust request, permission prompt, menu or draft. Handle native approvals yourself. A narrow window, a changed prompt layout or disabled hooks can prevent automatic delivery. In that case, widen the terminal or ask the agent to check its inbox. Custom executables and standalone `abg run` sessions manage their own inbox checks.
 
 ## Project instructions
 

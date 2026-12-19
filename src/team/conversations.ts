@@ -1,10 +1,11 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { encodeClaudeProjectDir } from "../claude-session";
 import { findCodexRolloutFile } from "../thread-state";
-import { clientArgs, DIR, SESSION } from "./clients";
+import { assignmentPrompt, clientArgs, DIR, SESSION } from "./clients";
 import { isConversationId, TeamStore } from "./store";
 
 function saved(path: string) {
@@ -48,9 +49,17 @@ export function interactiveArgs(client: string, args: string[], chat: Conversati
     // A fork can be either an interactive /branch or a background copy.
     // Check the foreground client's final ID instead of adopting every fork.
     const hook = { type: "command", command: 'exec "$AGENTBRIDGE_CLI" __claude_session' };
+    // One background listener per foreground conversation. Claude queues the
+    // reminder itself, preserving any active turn, approval or unsent draft.
+    const inbox = { hooks: [{
+      type: "command", command: 'exec "$AGENTBRIDGE_CLI" __claude_inbox',
+      async: true, asyncRewake: true, timeout: 604800,
+    }] };
     return clientArgs(client, [...args, resume ? "--resume" : "--session-id", id], prompt, {
       hooks: {
-        SessionStart: [{ matcher: "clear|resume", hooks: [hook] }],
+        SessionStart: [{ matcher: "clear|resume", hooks: [hook] }, inbox],
+        Stop: [inbox],
+        StopFailure: [inbox],
         SessionEnd: [{ matcher: "prompt_input_exit|logout|other", hooks: [hook] }],
       },
     });
@@ -70,14 +79,42 @@ export function interactiveArgs(client: string, args: string[], chat: Conversati
   return clientArgs(client, args, prompt);
 }
 
+// Never pass hook input or message content over the socket. Only the original
+// Claude process can subscribe. A clean close supersedes a previous listener.
+export async function claudeInbox() {
+  const session = process.env[SESSION];
+  const dir = process.env[DIR];
+  if (!dir || !isConversationId(session)) return;
+  try {
+    const event = await Bun.stdin.json();
+    if (event?.agent_id || !["SessionStart", "Stop", "StopFailure"].includes(event?.hook_event_name)) return;
+    const record = JSON.parse(readFileSync(join(dir, "terminals", session + ".json"), "utf8"));
+    if (record.clientPid !== process.ppid) return;
+    const socket = createConnection(record.socket);
+    socket.once("connect", () => socket.write("inbox\n"));
+    socket.on("error", () => socket.destroy());
+    socket.once("data", data => {
+      if (data.toString() === "1") {
+        console.error(assignmentPrompt("claude"));
+        process.exitCode = 2;
+      }
+      socket.destroy();
+    });
+  } catch { /* Missing registration or malformed hook input. */ }
+}
+
 export async function nativeSessionUpdate(client: "claude" | "agy") {
   const session = process.env[SESSION];
   const dir = process.env[DIR];
   if (!session || !dir) return;
   // Do not log, forward or store the hook input. It can contain private
   // account and workspace information in addition to the conversation ID.
+  let title = "Antigravity";
   try {
     const state = await Bun.stdin.json();
+    if (client === "agy" && state?.agent_state) {
+      title += state.agent_state === "idle" ? " · idle" : " · busy";
+    }
     if (client === "claude") {
       if (state?.agent_id) return;
       if (state?.hook_event_name === "SessionEnd") {
@@ -95,5 +132,5 @@ export async function nativeSessionUpdate(client: "claude" | "agy") {
       finally { store?.close(); }
     }
   } catch { /* A missing or malformed update must not interrupt the client. */ }
-  if (client === "agy") console.log("Antigravity");
+  if (client === "agy") console.log(title);
 }
