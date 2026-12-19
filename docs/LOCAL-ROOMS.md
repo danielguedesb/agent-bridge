@@ -90,6 +90,24 @@ You can also run `abg stop --room potato`. Other rooms and clients in independen
 
 While a client runs, AgentBridge keeps its screen in memory and redraws it on attachment. A private local socket carries keyboard input and resize events. Attaching from a second dashboard moves input control to that viewer. A client may record its own session on disk.
 
+### Close or forget
+
+Click **×** beside a project or the selected room in the sidebar, or use the keyboard shortcuts below. Press **Enter** to confirm or **Esc** to cancel. The dashboard stays open.
+
+| Key | Action |
+| --- | --- |
+| **C** | Close the selected room |
+| **Shift+C** | Close all visible rooms in the selected project |
+| **Delete** (forward delete, **Fn+Delete** on most Macs) | Permanently forget the selected room |
+
+Closing stops managed agents and hides the rooms from the sidebar. Each room keeps its lineup, labels, goal, files and saved conversation links. Run `abg pairs` to list registered rooms, including closed ones. From the project, run `abg start --room potato` to reopen just `potato`, or `abg start` for `main`.
+
+An interactive `abg attach --room potato` tells you how to reopen a closed room. Starting an agent with `abg add`, `abg run` or a standalone `abg team mcp` connection also brings that room back.
+
+Forgetting stops managed agents and permanently removes the room's saved AgentBridge data. Project files, native chat histories and Git branches stay intact. AgentBridge refuses to forget a room while its managed worktree still exists.
+
+If a room has external agents, exit those clients in their own terminals before closing or forgetting the room.
+
 ### Reopen a conversation
 
 Run `abg start --room potato` again. Each saved member can resume its own linked conversation if the client still has that history. Even `agy` and `agy-2` keep separate links. No extra setup is required.

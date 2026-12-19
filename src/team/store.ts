@@ -156,8 +156,8 @@ export class TeamStore {
     }
   }
 
-  static existing(dir: string) {
-    return existsSync(teamFile(dir, false)) ? new TeamStore(dir, { create: false }) : null;
+  static existing(dir: string, { classic = false } = {}) {
+    return existsSync(teamFile(dir, classic)) ? new TeamStore(dir, { create: false, classic }) : null;
   }
 
   close() {

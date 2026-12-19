@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { atomicWriteJson } from "../atomic-json";
 import { AGENTS_MD_SECTION, CLAUDE_MD_SECTION, MARKER_ID } from "../collaboration-content";
 import { upsertMarkedSection } from "../marker-section";
 import {
   DEFAULT_PAIR_NAME, availablePairId, derivePairId, pairDirPath, readRegistry, resolvePair, validatePairId,
-  withRegistryLock, writeRegistry,
+  removePairEntryAndDir, withRegistryLock, writeRegistry,
   type PairEntry,
 } from "../pair-registry";
 import { findPairForFlag } from "../pair-resolver";
@@ -24,6 +24,9 @@ export type Workspace = {
   /** Immutable starting revision, even if the source branch subsequently moves. */
   commit: string | null;
   dir: string;
+  /** Registry metadata. The same directory can be reused after a room is forgotten. */
+  registeredAt?: string;
+  closed?: true;
   /** New isolated rooms use a distinct inbox from classic clients in the source checkout. */
   separateTeam?: true;
 };
@@ -149,7 +152,7 @@ function readWorkspace(baseDir: string, entry: PairEntry): Workspace | undefined
   }
   // workspace.json describes the checkout at creation. The registry owns the
   // current name so renames can be committed in one atomic write.
-  return { ...room, name: entry.name ?? room.name };
+  return { ...room, name: entry.name ?? room.name, registeredAt: entry.createdAt, closed: entry.closed };
 }
 
 export function refreshWorkspace(base: string, room: Workspace) {
@@ -160,6 +163,51 @@ export function refreshWorkspace(base: string, room: Workspace) {
 export function listWorkspaces(baseDir: string): Workspace[] {
   const base = resolve(baseDir);
   return readRegistry(base).pairs.flatMap(entry => readWorkspace(base, entry) ?? []);
+}
+
+export function checkRegistration(base: string, room: Workspace, entries = readRegistry(base).pairs) {
+  const entry = entries.find(p => pairDirPath(base, p.pairId) === room.dir);
+  const saved = entry && readWorkspace(base, entry);
+  if (!entry || !saved || entry.createdAt !== room.registeredAt || entry.cwd !== room.project || saved.name !== room.name) {
+    throw new Error("That room changed. Select it again.");
+  }
+  if (entry.closed && !room.closed) throw new Error("That room was closed. Reopen it with abg start.");
+  return { entry, saved };
+}
+
+/** Publish a whole project's sidebar change in one registry write. */
+export function setRoomsClosed(base: string, rooms: Workspace[], closed: boolean) {
+  return withRegistryLock(base, () => {
+    const registry = readRegistry(base);
+    for (const room of rooms) {
+      const { entry } = checkRegistration(base, room, registry.pairs);
+      if (closed) entry.closed = true;
+      else delete entry.closed;
+    }
+    writeRegistry(base, registry);
+  });
+}
+
+export function checkForget(base: string, room: Workspace) {
+  if (existsSync(worktree(base, basename(room.dir)))) {
+    throw new Error("Room worktree still exists. Close the room or remove its Git worktree first.");
+  }
+  // A second room inside an existing worktree can share its state directory
+  // with independent classic clients in the source checkout.
+  if (room.separateTeam) {
+    const classic = TeamStore.existing(room.dir, { classic: true });
+    try {
+      if (classic?.status().units.length) throw new Error("Stop the classic clients before forgetting this room.");
+    } finally { classic?.close(); }
+  }
+}
+
+export async function forgetWorkspace(base: string, room: Workspace) {
+  const { keptLive } = await removePairEntryAndDir(base, basename(room.dir), registry => {
+    const { saved } = checkRegistration(base, room, registry.pairs);
+    checkForget(base, saved);
+  });
+  if (keptLive) throw new Error("This room is still active. Stop its other clients before forgetting it.");
 }
 
 function managedRoom(rooms: Workspace[], root: string): Workspace | undefined {
@@ -218,10 +266,7 @@ export async function renameRoom(baseDir: string, selected: Workspace, name: str
   const root = resolve(baseDir);
   return withRegistryLock(root, () => {
     const registry = readRegistry(root);
-    const entry = registry.pairs.find(p => pairDirPath(root, p.pairId) === selected.dir);
-    if (!entry || entry.cwd !== selected.project || readWorkspace(root, entry)?.name !== selected.name) {
-      throw new Error("That room changed. Select it again to rename it.");
-    }
+    const { entry } = checkRegistration(root, selected, registry.pairs);
     const taken = findPairForFlag(root, selected.project, name, registry.pairs);
     if (taken && taken !== entry) throw new Error("That room name is already in use.");
     if (entry.name === name) return;
@@ -293,11 +338,7 @@ function checkCheckout(saved: Workspace) {
 // different team that has since claimed the selected name.
 export function reopenWorkspace(base: string, selected: Workspace) {
   return withRegistryLock(base, () => {
-    const saved = refreshWorkspace(base, selected);
-    if (!saved || saved.name !== selected.name || saved.project !== selected.project) {
-      throw new Error("That room changed. Select it again.");
-    }
-    return checkCheckout(saved);
+    return checkCheckout(checkRegistration(base, selected).saved);
   });
 }
 
@@ -324,7 +365,7 @@ export async function openWorkspace(baseDir: string, cwd: string, name: string, 
       git(plan.project, "worktree", "add", "-b", plan.branch!, "--", plan.cwd, plan.commit!);
     }
     atomicWriteJson(join(plan.dir, FILE), plan, { fsync: true, mode: 0o600 });
-    return plan;
+    return { ...plan, registeredAt: entry.createdAt };
   });
 }
 

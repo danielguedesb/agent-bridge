@@ -169,8 +169,11 @@ describe("local dashboard", () => {
         return text.slice(index, index + hit.width);
       };
       expect(targets.some(hit => "room" in hit)).toBe(width >= 85);
+      expect(targets.some(hit => "close" in hit && hit.close === "project")).toBe(width >= 85);
+      expect(targets.some(hit => "close" in hit && hit.close === "close" && hit.index === view.room)).toBe(width >= 85);
       expect(targets.some(hit => "unit" in hit && hit.unit === view.unit)).toBeTrue();
       for (const hit of targets) {
+        if ("close" in hit) expect(label(hit).trim()).toBe("×");
         if ("room" in hit) expect(label(hit)).toContain(rooms[hit.room].name);
         if ("unit" in hit) expect(label(hit)).toContain("client-" + (hit.unit + 1));
         if ("key" in hit && hit.key === "n") expect(label(hit)).toMatch(/^N +New/);
@@ -195,6 +198,11 @@ describe("local dashboard", () => {
       expect(help).not.toContain("F6");
       expect(help).toContain("Ctrl+G");
       expect(help).toContain("Ctrl+Q");
+      expect(help).toContain("Close room");
+      expect(help).toContain("Shift+C");
+      expect(help).toContain("Close project");
+      expect(help).toContain("Delete");
+      expect(help).toContain("Forget room permanently");
       expect(help).not.toContain("F8");
       expect(Bun.stringWidth(help)).toBe(width * 24);
     }

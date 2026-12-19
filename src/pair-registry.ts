@@ -77,6 +77,8 @@ export interface PairEntry {
   pairId: string;
   /** Lookup key for the current project and name when different from the original registration. */
   scopedId?: string;
+  /** Hidden from the local dashboard until the room is started again. */
+  closed?: true;
   slot: number;
   cwd: string;
   /**
@@ -1008,11 +1010,13 @@ export function pairDirDaemonAlive(base: string, pairId: string): boolean {
 export async function removePairEntryAndDir(
   base: string,
   pairId: string,
+  validate?: (registry: RegistryFile) => void,
 ): Promise<{ entry: PairEntry | null; dirRemoved: boolean; keptLive: boolean }> {
   const lower = pairId.toLowerCase();
   return withRegistryLock(base, () => {
     const reg = readRegistry(base);
     const found = reg.pairs.find((p) => p.pairId.toLowerCase() === lower) ?? null;
+    validate?.(reg);
     if (pairDirDaemonAlive(base, pairId)) {
       return { entry: found, dirRemoved: false, keptLive: true };
     }

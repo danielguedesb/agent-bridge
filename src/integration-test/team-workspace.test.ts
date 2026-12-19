@@ -10,6 +10,7 @@ import { guardAgentBridgeEnv, inspectAgentBridgeEnv } from "../env-guard";
 import { readRegistry, resolvePair } from "../pair-registry";
 import { findPairForFlag } from "../pair-resolver";
 import { saveTeam, savedTeam } from "../team/lineup";
+import { closeRooms } from "../team/room-actions";
 import { TeamStore } from "../team/store";
 import { TeamConnection } from "../team/tools";
 import { checkoutRoot, currentWorkspace, listWorkspaces, openWorkspace, overlaps, planWorkspace, renameRoom, reopenWorkspace } from "../team/workspace";
@@ -43,6 +44,48 @@ function init(cwd = project, branch = "main") {
   git(cwd, "commit", "-m", "initial");
   return git(cwd, "rev-parse", "HEAD");
 }
+
+test("a stale forget confirmation cannot delete a renamed or recreated room", async () => {
+  const room = await openWorkspace(state, project, "main");
+  const selected = { ...room, sessions: [] };
+  await renameRoom(state, room, "release");
+  await expect(closeRooms(state, [selected], true)).rejects.toThrow("room changed");
+  const [renamed] = listWorkspaces(state);
+  await closeRooms(state, [{ ...renamed, sessions: [] }], true);
+  expect(existsSync(room.dir)).toBeFalse();
+  const replacement = await openWorkspace(state, project, "main");
+  expect(replacement.dir).toBe(room.dir);
+  await expect(closeRooms(state, [selected], true)).rejects.toThrow("room changed");
+  expect(listWorkspaces(state)).toEqual([replacement]);
+});
+
+test("forget protects managed worktrees and close preserves the workspace and uncommitted changes", async () => {
+  init();
+  const room = await openWorkspace(state, project, "release", { worktree: true });
+  const draft = join(room.cwd, "draft");
+  writeFileSync(draft, "unfinished");
+  const selected = { ...room, sessions: [] };
+  await expect(closeRooms(state, [selected], true)).rejects.toThrow("worktree still exists");
+  expect(listWorkspaces(state)).toEqual([room]);
+  await closeRooms(state, [selected]);
+  expect(planWorkspace(state, project, "release")).toMatchObject({ closed: true, cwd: room.cwd });
+  await expect(reopenWorkspace(state, room)).rejects.toThrow("was closed");
+  expect(readFileSync(draft, "utf8")).toBe("unfinished");
+});
+
+test("external agents block close and forget without losing their sessions", async () => {
+  const room = await openWorkspace(state, project, "main");
+  const store = new TeamStore(room.dir);
+  try {
+    const external = store.join("independent");
+    const selected = { ...room, sessions: [] };
+    for (const forget of [false, true]) {
+      await expect(closeRooms(state, [selected], forget)).rejects.toThrow("external agents");
+      expect(listWorkspaces(state)).toEqual([room]);
+      expect(store.status(external.session).units[0].id).toBe(external.id);
+    }
+  } finally { store.close(); }
+});
 
 test("an explicit worktree starts from main and leaves the current dirty feature branch alone", async () => {
   const baseline = init();
@@ -480,6 +523,12 @@ test("a second room in an existing isolated checkout stays there without creatin
   expect(await openWorkspace(state, project, "review")).toEqual(peer);
   expect(git(project, "branch", "--list", "abg/review")).toBe("");
   expect(currentWorkspace(state, source.cwd)).toEqual(source);
+  const classic = new TeamConnection(peer.dir, "claude", () => {});
+  try {
+    classic.connect();
+    await expect(closeRooms(state, [{ ...peer, sessions: [] }], true)).rejects.toThrow("classic clients");
+    expect(await classic.call("team_status")).toMatchObject({ units: [{ id: "claude" }] });
+  } finally { classic.disconnect(); }
 });
 
 test.skipIf(process.platform === "win32")("a state directory alias keeps both rooms addressable in one checkout", async () => {

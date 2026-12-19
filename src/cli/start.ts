@@ -7,8 +7,10 @@ import { derivePairId } from "../pair-registry";
 import { atomicWriteJson } from "../atomic-json";
 import { TeamStore } from "../team/store";
 import { BUILTINS, resolveClient } from "../team/clients";
-import { openWorkspace, plannedTeam, planWorkspace, reopenWorkspace, roomName, type Workspace, type WorkspaceOptions } from "../team/workspace";
-import { checkTerminals, launch, sessions, stopSessions, type Session } from "../team/sessions";
+import { checkRegistration, openWorkspace, plannedTeam, planWorkspace, reopenWorkspace, roomName, setRoomsClosed,
+  type Workspace, type WorkspaceOptions } from "../team/workspace";
+import { stopRoom } from "../team/room-actions";
+import { checkTerminals, launch, stopSessions, type Session } from "../team/sessions";
 import { clientCommand, planTeam, saveTeam, savedTeam, withLineupLock } from "../team/lineup";
 import { prepareRoomInstructions } from "./instructions";
 
@@ -90,10 +92,11 @@ interface StartOptions {
   defaults?: boolean;
 }
 
-export function startClients(room: Workspace, clients: string[], opts: StartOptions = {}) {
+export function startClients(root: string, room: Workspace, clients: string[], opts: StartOptions = {}) {
   // Re-read both records under a room-specific lock. A simultaneous start
   // should see the first launch's members and never double the team.
   return withLineupLock(room, async () => {
+    const { closed } = checkRegistration(root, room).entry;
     const store = new TeamStore(room.dir);
     const started: Session[] = [];
     let previousGoal: string | null | undefined;
@@ -108,7 +111,10 @@ export function startClients(room: Workspace, clients: string[], opts: StartOpti
       // Another start can establish the lineup between preview and lock acquisition.
       const requested = opts.defaults && (saved.length || before.units.length) ? [] : clients;
       const { team, missing } = planTeam(saved, before.units, requested, opts);
-      if (!missing.length) return started;
+      if (!missing.length) {
+        if (closed) await setRoomsClosed(root, [room], false);
+        return started;
+      }
       if (process.platform === "win32") throw new Error("Managed terminals need a POSIX PTY. Use abg run on Windows.");
       const launches = missing.map((seat, i) => {
         const { command, id, mode } = seat;
@@ -133,6 +139,7 @@ export function startClients(room: Workspace, clients: string[], opts: StartOpti
       if (opts.instructions !== false) prepareRoomInstructions(room.cwd);
       for (const spec of launches) started.push(await launch(room, spec));
       saveTeam(room, team);
+      if (closed) await setRoomsClosed(root, [room], false);
       return started;
     } catch (error) {
       await stopSessions(room.dir, started).catch(() => {});
@@ -159,21 +166,6 @@ export async function selectWorkspace(root: string, cwd: string, name: string, o
   return openWorkspace(root, cwd, name, opts);
 }
 
-export function stopRoom(room: Workspace, confirmed?: Session[]) {
-  return withLineupLock(room, async () => {
-    const store = TeamStore.existing(room.dir);
-    if (store) {
-      try { await checkTerminals(store); } finally { store.close(); }
-    }
-    const active = sessions(room.dir);
-    // Don't end a replacement or a new arrival the operator never saw.
-    if (confirmed && active.some(s => !confirmed.some(c => c.socket === s.socket && c.pid === s.pid))) {
-      throw new Error("The room changed. Review the agents and try again.");
-    }
-    return stopSessions(room.dir, active);
-  });
-}
-
 export async function runStop(args: string[]) {
   const { name, clients, flags, goal, base } = parseStart(args);
   if (clients.length || flags.size || goal || base) throw new Error("Usage: abg stop [--room name]");
@@ -196,6 +188,9 @@ export async function runStart(args: string[], attach = false, add = false) {
   const plan = planWorkspace(root, cwd, name, opts);
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY && !opts.flags.has("--detach");
   if (attach && opts.name && !plan.existing) throw new Error(`No room named "${opts.name}" in this project.`);
+  if (attach && tty && opts.name && plan.closed) {
+    throw new Error(`Room "${plan.name}" is closed. Reopen it with abg start --room ${plan.name}.`);
+  }
   let roomCwd = plan.cwd;
   if (!attach) {
     const existing = plannedTeam(plan);
@@ -217,7 +212,7 @@ export async function runStart(args: string[], attach = false, add = false) {
     const room = plan.existing ? await reopenWorkspace(root, plan) : await selectWorkspace(root, cwd, name, opts, tty);
     if (room.dir !== plan.dir) throw new Error("Room registration changed. Retry opening the room.");
     roomCwd = room.cwd;
-    const started = await startClients(room, clients, launchOptions);
+    const started = await startClients(root, room, clients, launchOptions);
     if (!tty) {
       const fresh = started.filter(s => s.recovery === "fresh").map(s => s.id);
       if (fresh.length) console.error(`[agentbridge] Starting fresh without a saved chat for ${fresh.join(", ")}.`);

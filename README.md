@@ -28,6 +28,8 @@ Click a sidebar name or press **Ctrl+S** for the next agent and **Ctrl+A** for t
 
 On the dashboard, **?** shows shortcuts, **Q** detaches and **X** stops one agent. From the dashboard or an agent, press **Ctrl+Q**, then **Enter**, to [stop the room and exit](docs/LOCAL-ROOMS.md#detach-or-stop).
 
+Click **×** beside a room or project to [close it](docs/LOCAL-ROOMS.md#close-or-forget), or press **C** for the selected room and **Shift+C** for its project. Confirm with **Enter** to stop managed agents and hide the rooms. Reopen one with `abg start --room NAME`.
+
 ```bash
 abg start --room tests claude codex agy  # Save a new room automatically
 abg add --room tests agy                 # Add agy-2, or press + on the dashboard

@@ -5,8 +5,10 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { computeBaseDir } from "../pair-resolver";
 import { clientArgs, clientEnv, DIR, kickoff, resolveClient, SESSION } from "../team/clients";
 import { TeamStore } from "../team/store";
+import { withLineupLock } from "../team/lineup";
 import { TeamTools, teamStatus } from "../team/tools";
-import { openWorkspace, plannedTeam, planWorkspace, reopenWorkspace, roomName } from "../team/workspace";
+import { checkRegistration, openWorkspace, plannedTeam, planWorkspace, reopenWorkspace, roomName,
+  setRoomsClosed, type Workspace } from "../team/workspace";
 import { mapChildExitCode } from "./claude";
 import { prepareRoomInstructions } from "./instructions";
 
@@ -102,17 +104,38 @@ async function launchWorkspace(opts: ReturnType<typeof parseRun>) {
   return selectWorkspace(root, cwd, name, opts, !!process.stdin.isTTY && !!process.stdout.isTTY);
 }
 
+// A standalone join must not race a dashboard close or open a database
+// in the middle of forgetting a room. Manual state directories have no registry.
+async function joinStandalone(room: Workspace | { dir: string }, client: string, name?: string, goal?: string) {
+  function connect() {
+    const store = new TeamStore(room.dir);
+    try { return { store, unit: store.join(client, name, goal) }; }
+    catch (error) { store.close(); throw error; }
+  }
+  if (!("project" in room)) return connect();
+  return withLineupLock(room, async () => {
+    const root = resolve(computeBaseDir());
+    const { closed } = checkRegistration(root, room).entry;
+    const { store, unit } = connect();
+    try {
+      if (closed) await setRoomsClosed(root, [room], false);
+      return { store, unit };
+    } catch (error) {
+      try { store.leave(unit.session); } finally { store.close(); }
+      throw error;
+    }
+  });
+}
+
 export async function runUnit(args: string[], shortcut?: "agy") {
   if (!shortcut && (!args.length || args[0] === "--help" || args[0] === "-h")) return console.log(HELP);
   const opts = parseRun(args, shortcut);
   const { path, client } = resolveClient(opts.command);
   const room = await launchWorkspace(opts);
-  const store = new TeamStore(room.dir);
-  let session: string | undefined;
+  const { store, unit } = await joinStandalone(room, client, opts.name, opts.goal);
+  const { session } = unit;
   let bin: string | undefined;
   try {
-    const unit = store.join(client, opts.name, opts.goal);
-    session = unit.session;
     console.error(`[agentbridge] ${unit.id} joined ${room.name} in ${room.cwd}. Run 'abg team' for the roster.`);
     if (client !== "claude" && client !== "codex") {
       console.error("[agentbridge] Use 'abg team --help' in the client shell or configure 'abg team mcp' as a stdio server.");
@@ -148,7 +171,7 @@ export async function runUnit(args: string[], shortcut?: "agy") {
     }
   } finally {
     try {
-      if (session) store.leave(session);
+      store.leave(session);
     } finally {
       store.close();
       if (bin) rmSync(bin, { recursive: true, force: true });
@@ -156,14 +179,15 @@ export async function runUnit(args: string[], shortcut?: "agy") {
   }
 }
 
-async function operatorStore(action: string, pairFlag?: string) {
+async function operatorStore(action: string, values: string[], pairFlag?: string): Promise<{ store: TeamStore | null; owner?: string }> {
   let dir = manualDir(pairFlag);
+  let room: Workspace | undefined;
   const create = action === "goal" || action === "mcp";
   if (!dir) {
     const { root, cwd, name } = workspaceContext(pairFlag);
     const plan = planWorkspace(root, cwd, name);
     if (create) {
-      const room = plan.existing ? await reopenWorkspace(root, plan) : await openWorkspace(root, cwd, name);
+      room = plan.existing ? await reopenWorkspace(root, plan) : await openWorkspace(root, cwd, name);
       if (action === "mcp") {
         const path = relative(realpathSync(room.cwd), realpathSync(cwd));
         if (isAbsolute(path) || path === ".." || path.startsWith(".." + sep)) {
@@ -172,10 +196,14 @@ async function operatorStore(action: string, pairFlag?: string) {
       }
       dir = room.dir;
     } else {
-      return plannedTeam(plan);
+      return { store: plannedTeam(plan) };
     }
   }
-  return create ? new TeamStore(dir) : TeamStore.existing(dir);
+  if (action === "mcp") {
+    const { store, unit } = await joinStandalone(room ?? { dir }, values[1] ?? "mcp", values[0]);
+    return { store, owner: unit.session };
+  }
+  return { store: create ? new TeamStore(dir) : TeamStore.existing(dir) };
 }
 
 async function unitAction(tools: TeamTools, action: string, values: string[]) {
@@ -214,12 +242,12 @@ export async function runTeam(args: string[]) {
     if (!["mcp", "goal", "status", "driver"].includes(action)) throw new Error("Start a unit with 'abg run <client>' first.");
   }
 
-  const store = inherited ? TeamStore.existing(inherited) : await operatorStore(action, pairFlag);
+  const { store, owner } = inherited ? { store: TeamStore.existing(inherited), owner: undefined }
+    : await operatorStore(action, values, pairFlag);
   if (!store) {
     if (session || action !== "status") throw new Error("Team session ended.");
     return console.log(JSON.stringify({ goal: null, driver: null, units: [], handoff: null, lastHandoff: null }));
   }
-  let owner: string | undefined;
   let serving = false;
   const close = () => {
     try { if (owner) store.leave(owner); } finally { store.close(); }
@@ -227,7 +255,6 @@ export async function runTeam(args: string[]) {
   try {
     if (action === "mcp") {
       const { serveTeam } = await import("../team/mcp");
-      if (!session) owner = store.join(values[1] ?? "mcp", values[0]).session;
       const tools = new TeamTools(store, owner ?? session!);
       store.status(owner ?? session);
       serving = true;

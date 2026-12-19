@@ -174,11 +174,11 @@ done
     const lines = () => Array.from({ length: rows }, (_, y) =>
       screen.buffer.active.getLine(y)!.translateToString(true));
     const visible = (text: string) => waitFor(() => lines().some(line => line.includes(text)), text);
-    async function click(text: string, split = false) {
+    async function click(text: string, split = false, offset = 0) {
       await visible(text);
       const current = lines();
       const y = current.findIndex(line => line.includes(text));
-      const x = current[y].indexOf(text);
+      const x = current[y].indexOf(text) + offset;
       const point = `;${x + 1};${y + 1}`;
       tty.write("\x1b[<0" + point);
       if (split) await Bun.sleep(60);
@@ -191,6 +191,12 @@ done
       expect(current).toContain("Stop");
       expect(current).toContain("exit");
     }
+    async function requestRemoval(key: "c" | "C" | "\x1b[3~") {
+      tty.write(key);
+      await visible("Esc Cancel");
+      await visible("Enter Confirm");
+      await visible(key === "c" ? "Close room" : key === "C" ? "Close project" : "Forget room");
+    }
     async function detach() {
       tty.write("Q");
       expect(await view.exited).toBe(0);
@@ -200,7 +206,7 @@ done
       tty.close();
       screen.dispose();
     }
-    return { rows, lines, tty, visible, click, requestExit, exited: view.exited, detach, dispose };
+    return { rows, lines, tty, visible, click, requestExit, requestRemoval, exited: view.exited, detach, dispose };
   }
 
   function stubRawProbe() {
@@ -473,6 +479,170 @@ wait
       await visible("Q Detach");
       await detach();
     } finally { dispose(); }
+  }, 15000);
+
+  test("c closes only the selected room across dashboards and start restores its saved team", async () => {
+    await command("start", "probe", "--detach");
+    const [main] = listWorkspaces(root);
+    const original = sessions(main.dir);
+    await command("start", "--room", "review", "probe", "probe", "--goal", "Audit changes", "--detach");
+    const review = listWorkspaces(root).find(r => r.name === "review")!;
+    const agents = sessions(review.dir);
+    expect(agents).toHaveLength(2);
+    const view = attachDashboard();
+    const observer = attachDashboard();
+    try {
+      await observer.visible("    review");
+      await view.click("    review");
+      await view.visible("/ review");
+      await view.requestRemoval("c");
+      view.tty.write("\x1b");
+      await view.visible("Q Detach");
+      await view.visible("/ review");
+      expect(sessions(review.dir)).toEqual(agents);
+      await view.requestRemoval("c");
+      view.tty.write("\r");
+      await view.visible("/ main");
+      await waitFor(() => !observer.lines().some(l => l.includes("    review")), "room hidden in second dashboard");
+      expect(sessions(review.dir)).toHaveLength(0);
+      expect(sessions(main.dir)).toEqual(original);
+      await command("start", "--room", "review", "--plan");
+      await command("attach", "--room", "review");
+      await command("stop", "--room", "review");
+      let output = "";
+      const explicit = Bun.spawn([process.execPath, cli, "attach", "--room", "review"], {
+        cwd: dir, env, terminal: { cols: 120, rows: 24, data(_, bytes) { output += Buffer.from(bytes); } },
+      });
+      try {
+        await waitFor(() => output.includes("abg start --room review"), "closed room guidance");
+        expect(await explicit.exited).not.toBe(0);
+        expect(output).not.toContain("/ main");
+      } finally {
+        if (explicit.exitCode === null) explicit.kill();
+        explicit.terminal!.close();
+      }
+      await expect(command("start", "--room", "review", "missing-abg-probe", "--detach")).rejects.toThrow();
+      expect(listWorkspaces(root).find(r => r.name === "review")?.closed).toBeTrue();
+      const resumed = JSON.parse(await command("start", "--room", "review", "--detach"));
+      expect(resumed.goal).toBe("Audit changes");
+      expect(names(resumed)).toEqual(["probe", "probe-2"]);
+      await observer.visible("    review");
+      await observer.detach();
+      await view.detach();
+    } finally { view.dispose(); observer.dispose(); }
+  }, 20000);
+
+  test("Shift+C closes the selected project and reopening one room leaves its sibling hidden", async () => {
+    await command("start", "probe", "--detach");
+    await command("start", "--room", "review", "probe", "--detach");
+    const project = listWorkspaces(root);
+    const agents = project.map(room => sessions(room.dir));
+    const lineups = project.map(savedTeam);
+    const other = join(dir, "other");
+    mkdirSync(other);
+    execFileSync(process.execPath, [cli, "start", "--room", "untouched", "probe", "--detach"], {
+      cwd: other, env, stdio: "pipe",
+    });
+    const untouched = listWorkspaces(root).find(r => r.name === "untouched")!;
+    const peer = sessions(untouched.dir);
+    expect(peer).toHaveLength(1);
+    const view = attachDashboard();
+    try {
+      await view.visible("/ main");
+      await view.visible("    review");
+      await view.requestRemoval("C");
+      await view.click("Esc Cancel");
+      await view.visible("Q Detach");
+      expect(project.map(room => sessions(room.dir))).toEqual(agents);
+      await view.requestRemoval("C");
+      view.tty.write("\r");
+      await view.visible("/ untouched");
+      for (const room of project) expect(sessions(room.dir)).toHaveLength(0);
+      expect(project.map(savedTeam)).toEqual(lineups);
+      expect(sessions(untouched.dir)).toEqual(peer);
+      await view.detach();
+    } finally { view.dispose(); }
+    const resumed = JSON.parse(await command("start", "--room", "main", "--detach"));
+    expect(names(resumed)).toEqual(["probe"]);
+    const reopened = attachDashboard();
+    try {
+      await reopened.visible("/ main");
+      await reopened.visible("    untouched");
+      expect(reopened.lines().join("\n")).not.toContain("review");
+      await reopened.detach();
+    } finally { reopened.dispose(); }
+  }, 20000);
+
+  test("sidebar close buttons target the right scope and a changed roster cancels the entire project close", async () => {
+    await command("start", "probe", "--detach");
+    await command("start", "--room", "tests", "probe", "--detach");
+    const rooms = listWorkspaces(root);
+    const view = attachDashboard();
+    try {
+      await view.visible("/ main");
+      await view.click("1 ×", false, 2);
+      await view.visible("Close room?");
+      await view.click("Esc Cancel");
+      await view.visible("/ main");
+      await view.click("×");
+      await view.visible("Close project?");
+      await view.visible("2 rooms");
+      await command("add", "--room", "tests", "probe", "--detach");
+      const active = rooms.map(room => sessions(room.dir));
+      await view.click("Enter Confirm");
+      await view.visible("The room changed");
+      expect(rooms.map(room => sessions(room.dir))).toEqual(active);
+      expect(listWorkspaces(root)).toEqual(rooms);
+      await view.detach();
+    } finally { view.dispose(); }
+  }, 15000);
+
+  test("Delete forgets a room only after confirmation and preserves project files", async () => {
+    const file = join(dir, "notes.txt");
+    writeFileSync(file, "local edits");
+    await command("start", "probe", "--detach");
+    const [room] = listWorkspaces(root);
+    const agents = sessions(room.dir);
+    const { visible, requestRemoval, tty, detach, dispose } = attachDashboard();
+    try {
+      await visible("/ main");
+      await requestRemoval("\x1b[3~");
+      tty.write("\x1b");
+      await visible("Q Detach");
+      expect(listWorkspaces(root)).toEqual([room]);
+      expect(sessions(room.dir)).toEqual(agents);
+      await requestRemoval("\x1b[3~");
+      tty.write("\r");
+      await visible("No local rooms yet.");
+      expect(listWorkspaces(root)).toHaveLength(0);
+      expect(readFileSync(file, "utf8")).toBe("local edits");
+      await detach();
+    } finally { dispose(); }
+  }, 15000);
+
+  test("forget cancels a pending objective on another dashboard without recreating the room", async () => {
+    await command("team", "goal", "Old objective");
+    const [main] = listWorkspaces(root);
+    await command("team", "--room", "other", "goal", "Keep this objective");
+    const owner = attachDashboard();
+    const editor = attachDashboard();
+    try {
+      await owner.visible("/ main");
+      await editor.visible("/ main");
+      editor.tty.write("g");
+      await editor.visible("Objective ›");
+      editor.tty.write("Stale objective");
+      await editor.visible("Stale objective");
+      await owner.requestRemoval("\x1b[3~");
+      owner.tty.write("\r");
+      await owner.visible("Room forgotten.");
+      await editor.visible("Prompt cancelled.");
+      await editor.visible("/ other");
+      expect(existsSync(main.dir)).toBeFalse();
+      expect(JSON.parse(await command("team", "--room", "other")).goal).toBe("Keep this objective");
+      await editor.detach();
+      await owner.detach();
+    } finally { owner.dispose(); editor.dispose(); }
   }, 15000);
 
   test("renaming a live room keeps its agents and frees the old name for an independent room", async () => {

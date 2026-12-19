@@ -185,8 +185,8 @@ class TeamStore {
       throw error;
     }
   }
-  static existing(dir) {
-    return existsSync(teamFile(dir, false)) ? new TeamStore(dir, { create: false }) : null;
+  static existing(dir, { classic = false } = {}) {
+    return existsSync(teamFile(dir, classic)) ? new TeamStore(dir, { create: false, classic }) : null;
   }
   close() {
     this.db.close();
@@ -1012,6 +1012,32 @@ function pairDirPath(base, pairId) {
   const id = validatePairId(pairId);
   return join2(pairsDir(base), id);
 }
+function removePairDir(base, pairId) {
+  const id = validatePairId(pairId);
+  const root = pairsDir(base);
+  const dir = join2(root, id);
+  const canonicalRoot = resolve(root);
+  const canonicalDir = resolve(dir);
+  if (canonicalDir === canonicalRoot || !canonicalDir.startsWith(canonicalRoot + sep)) {
+    throw new PairError("PAIR_ID_INVALID", `Refusing to remove a pair dir outside ${canonicalRoot}: ${canonicalDir}`, { pairId });
+  }
+  assertPairsRootNotSymlinked(root);
+  if (!existsSync2(canonicalDir))
+    return false;
+  rmSync(canonicalDir, { recursive: true, force: true });
+  return true;
+}
+function assertPairsRootNotSymlinked(root) {
+  let stat;
+  try {
+    stat = lstatSync(root);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink()) {
+    throw new PairError("PAIR_ID_INVALID", `Refusing to operate through a symlinked pairs root: ${root}`, { root });
+  }
+}
 function pairDirDaemonAlive(base, pairId) {
   const dir = join2(pairsDir(base), pairId);
   const pids = [];
@@ -1042,6 +1068,22 @@ function pairDirDaemonAlive(base, pairId) {
   } catch {
     return true;
   }
+}
+async function removePairEntryAndDir(base, pairId, validate) {
+  const lower = pairId.toLowerCase();
+  return withRegistryLock(base, () => {
+    const reg = readRegistry(base);
+    const found = reg.pairs.find((p) => p.pairId.toLowerCase() === lower) ?? null;
+    validate?.(reg);
+    if (pairDirDaemonAlive(base, pairId)) {
+      return { entry: found, dirRemoved: false, keptLive: true };
+    }
+    const dirRemoved = removePairDir(base, pairId);
+    if (found) {
+      writeRegistry(base, { version: 1, pairs: reg.pairs.filter((p) => p.pairId.toLowerCase() !== lower) });
+    }
+    return { entry: found, dirRemoved, keptLive: false };
+  });
 }
 var PAIR_BASE_PORT = 4500, PAIR_SLOT_STRIDE = 10, PAIR_ID_REGEX, DEFAULT_PAIR_NAME = "main", RECLAIMABLE_MIN_AGE_MS, LOCK_FILE_NAME = ".registry.lock", REGISTRY_FILE_NAME = "registry.json", LOCK_DEADLINE_MS = 1e4, ORPHAN_GRACE_MS = 3000, LEGACY_ROOT_CONTROL_PORT = 4502, WINDOWS_RESERVED_RE, PairError, MAX_PAIR_SLOT;
 var init_pair_registry = __esm(() => {
@@ -1154,6 +1196,7 @@ var init_pair_resolver = __esm(() => {
 // src/team/workspace.ts
 var exports_workspace = {};
 __export(exports_workspace, {
+  setRoomsClosed: () => setRoomsClosed,
   roomName: () => roomName,
   reopenWorkspace: () => reopenWorkspace,
   renameRoom: () => renameRoom,
@@ -1163,13 +1206,16 @@ __export(exports_workspace, {
   overlaps: () => overlaps2,
   openWorkspace: () => openWorkspace,
   listWorkspaces: () => listWorkspaces,
+  forgetWorkspace: () => forgetWorkspace,
   currentWorkspace: () => currentWorkspace,
   currentBranch: () => currentBranch,
-  checkoutRoot: () => checkoutRoot
+  checkoutRoot: () => checkoutRoot,
+  checkRegistration: () => checkRegistration,
+  checkForget: () => checkForget
 });
 import { spawnSync } from "child_process";
 import { closeSync as closeSync3, constants, existsSync as existsSync4, lstatSync as lstatSync2, openSync as openSync3, readFileSync as readFileSync3, realpathSync as realpathSync2 } from "fs";
-import { dirname as dirname2, join as join4, relative, resolve as resolve2, sep as sep2 } from "path";
+import { basename as basename2, dirname as dirname2, join as join4, relative, resolve as resolve2, sep as sep2 } from "path";
 function gitOutput(cwd, ...args) {
   const env = { ...process.env };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"]) {
@@ -1279,7 +1325,7 @@ function readWorkspace(baseDir, entry) {
   if (!room || room.project !== entry.cwd || room.dir !== dir || !validDirectory(room, baseDir, entry.pairId) || typeof room.name !== "string" || !entry.scopedId && entry.name && room.name !== entry.name || room.base !== null && typeof room.base !== "string" || room.branch !== null && typeof room.branch !== "string" || room.commit !== null && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(room.commit)) {
     throw new Error(`Invalid workspace metadata in ${path}`);
   }
-  return { ...room, name: entry.name ?? room.name };
+  return { ...room, name: entry.name ?? room.name, registeredAt: entry.createdAt, closed: entry.closed };
 }
 function refreshWorkspace(base, room) {
   const entry = readRegistry(base).pairs.find((p) => pairDirPath(base, p.pairId) === room.dir);
@@ -1288,6 +1334,51 @@ function refreshWorkspace(base, room) {
 function listWorkspaces(baseDir) {
   const base = resolve2(baseDir);
   return readRegistry(base).pairs.flatMap((entry) => readWorkspace(base, entry) ?? []);
+}
+function checkRegistration(base, room, entries = readRegistry(base).pairs) {
+  const entry = entries.find((p) => pairDirPath(base, p.pairId) === room.dir);
+  const saved = entry && readWorkspace(base, entry);
+  if (!entry || !saved || entry.createdAt !== room.registeredAt || entry.cwd !== room.project || saved.name !== room.name) {
+    throw new Error("That room changed. Select it again.");
+  }
+  if (entry.closed && !room.closed)
+    throw new Error("That room was closed. Reopen it with abg start.");
+  return { entry, saved };
+}
+function setRoomsClosed(base, rooms, closed) {
+  return withRegistryLock(base, () => {
+    const registry = readRegistry(base);
+    for (const room of rooms) {
+      const { entry } = checkRegistration(base, room, registry.pairs);
+      if (closed)
+        entry.closed = true;
+      else
+        delete entry.closed;
+    }
+    writeRegistry(base, registry);
+  });
+}
+function checkForget(base, room) {
+  if (existsSync4(worktree(base, basename2(room.dir)))) {
+    throw new Error("Room worktree still exists. Close the room or remove its Git worktree first.");
+  }
+  if (room.separateTeam) {
+    const classic = TeamStore.existing(room.dir, { classic: true });
+    try {
+      if (classic?.status().units.length)
+        throw new Error("Stop the classic clients before forgetting this room.");
+    } finally {
+      classic?.close();
+    }
+  }
+}
+async function forgetWorkspace(base, room) {
+  const { keptLive } = await removePairEntryAndDir(base, basename2(room.dir), (registry) => {
+    const { saved } = checkRegistration(base, room, registry.pairs);
+    checkForget(base, saved);
+  });
+  if (keptLive)
+    throw new Error("This room is still active. Stop its other clients before forgetting it.");
 }
 function managedRoom(rooms, root) {
   return rooms.find((r) => r.base !== null && existsSync4(r.cwd) && realpathSync2(r.cwd) === root);
@@ -1330,10 +1421,7 @@ async function renameRoom(baseDir, selected, name) {
   const root = resolve2(baseDir);
   return withRegistryLock(root, () => {
     const registry = readRegistry(root);
-    const entry = registry.pairs.find((p) => pairDirPath(root, p.pairId) === selected.dir);
-    if (!entry || entry.cwd !== selected.project || readWorkspace(root, entry)?.name !== selected.name) {
-      throw new Error("That room changed. Select it again to rename it.");
-    }
+    const { entry } = checkRegistration(root, selected, registry.pairs);
     const taken = findPairForFlag(root, selected.project, name, registry.pairs);
     if (taken && taken !== entry)
       throw new Error("That room name is already in use.");
@@ -1408,11 +1496,7 @@ function checkCheckout(saved) {
 }
 function reopenWorkspace(base, selected) {
   return withRegistryLock(base, () => {
-    const saved = refreshWorkspace(base, selected);
-    if (!saved || saved.name !== selected.name || saved.project !== selected.project) {
-      throw new Error("That room changed. Select it again.");
-    }
-    return checkCheckout(saved);
+    return checkCheckout(checkRegistration(base, selected).saved);
   });
 }
 async function openWorkspace(baseDir, cwd, name, opts = {}) {
@@ -1439,7 +1523,7 @@ async function openWorkspace(baseDir, cwd, name, opts = {}) {
       git(plan.project, "worktree", "add", "-b", plan.branch, "--", plan.cwd, plan.commit);
     }
     atomicWriteJson(join4(plan.dir, FILE), plan, { fsync: true, mode: 384 });
-    return plan;
+    return { ...plan, registeredAt: entry.createdAt };
   });
 }
 function generatedOnly(cwd, commit, name, section, added) {
@@ -8040,7 +8124,7 @@ import { existsSync as existsSync10 } from "fs";
 init_store();
 init_collaboration_content();
 import { existsSync as existsSync5 } from "fs";
-import { basename as basename2, dirname as dirname3, join as join5, resolve as resolve3 } from "path";
+import { basename as basename3, dirname as dirname3, join as join5, resolve as resolve3 } from "path";
 function tool(name, description, properties = {}, required = []) {
   return {
     name,
@@ -8072,7 +8156,7 @@ var TEAM_TOOLS = [
 async function teamStatus(store, session, active = () => true) {
   const dir = resolve3(store.dir);
   const status = store.status(session);
-  if (basename2(dirname3(dir)) !== "pairs" || !existsSync5(join5(dir, "workspace.json")))
+  if (basename3(dirname3(dir)) !== "pairs" || !existsSync5(join5(dir, "workspace.json")))
     return status;
   const workspace = await Promise.resolve().then(() => (init_workspace(), exports_workspace));
   if (!active())
@@ -16392,10 +16476,10 @@ function defineNumber(value, fallback) {
 }
 var BUILD_INFO = Object.freeze({
   version: defineString("0.1.31", "0.0.0-source"),
-  commit: defineString("0244dfa", "source"),
+  commit: defineString("9a90390", "source"),
   bundle: defineBundle("plugin"),
   contractVersion: defineNumber(1, CONTRACT_VERSION),
-  codeHash: defineString("0473569c1881", "source")
+  codeHash: defineString("8488d086ea63", "source")
 });
 function sameRuntimeContract(a, b) {
   if (!a || !b)
@@ -17793,14 +17877,14 @@ class ConfigService {
 }
 
 // src/cli-invocation.ts
-import { basename as basename3 } from "path";
+import { basename as basename4 } from "path";
 var CLI_NAMES = ["abg", "agentbridge"];
 var DEFAULT_CLI_NAME = "abg";
 function cliInvocationName(argv = process.argv) {
   const raw = argv[1];
   if (typeof raw !== "string" || raw.length === 0)
     return DEFAULT_CLI_NAME;
-  const name = basename3(raw).replace(/\.(ts|js|mjs|cjs)$/, "");
+  const name = basename4(raw).replace(/\.(ts|js|mjs|cjs)$/, "");
   return isCliName(name) ? name : DEFAULT_CLI_NAME;
 }
 function isCliName(value) {

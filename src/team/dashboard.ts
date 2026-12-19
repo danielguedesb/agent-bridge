@@ -2,11 +2,12 @@ import { clean, palette, roomTitle } from "./room-sidebar";
 import { RoomTerminal, clear, restore } from "./room-terminal";
 import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { labelSeat, savedTeam } from "./lineup";
-import { lineup, startClients, stopRoom } from "../cli/start";
+import { labelSeat, savedTeam, withLineupLock } from "./lineup";
+import { lineup, startClients } from "../cli/start";
+import { closeRooms, stopRoom } from "./room-actions";
 import { sessions, stopSessions, type Session } from "./sessions";
 import { TeamStore, type Unit } from "./store";
-import { checkoutRoot, currentBranch, listWorkspaces, openWorkspace, overlaps, planWorkspace,
+import { checkRegistration, checkoutRoot, currentBranch, listWorkspaces, openWorkspace, overlaps, planWorkspace,
   refreshWorkspace, renameRoom, reopenWorkspace, type Workspace } from "./workspace";
 
 const esc = "\x1b[";
@@ -26,10 +27,15 @@ interface View {
   warnings: string[];
   prompt?: { label: string; value: string };
   help?: boolean;
-  exitRequest?: { room?: RoomView; terminal?: RoomTerminal; stopping?: boolean };
+  hasClosedRooms?: boolean;
+  confirmation?: { stopping?: boolean } & (
+    | { action: "exit"; room?: RoomView; terminal?: RoomTerminal }
+    | { action: "close" | "project" | "forget"; room: RoomView; rooms: RoomView[] }
+  );
 }
+type CloseTarget = { close: "close" | "project"; index: number };
 export type DashboardTarget = { x: number; y: number; width: number } &
-  ({ room: number } | { unit: number } | { key: string });
+  ({ room: number } | { unit: number } | { key: string } | CloseTarget);
 
 const shortcuts = [
   ["← →", "Switch rooms", "Ctrl+S", "Next agent"],
@@ -37,11 +43,14 @@ const shortcuts = [
   ["Enter", "Open agent or reopen room", "Click name", "Switch agents"],
   ["N", "Create a room", "F7", "Toggle full screen"],
   ["R", "Rename the selected room", "Ctrl+G", "Return to rooms"],
-  ["+", "Add an agent", "Ctrl+G twice", "Send Ctrl+G to agent"],
-  ["G", "Set the objective", "← Project", "Return to rooms"],
-  ["D", "Choose the driver", "Scroll sidebar", "Browse agents"],
-  ["L", "Label the selected agent", "Ctrl+Q", "Stop room and exit"],
-  ["Ctrl+Q", "Stop room and exit", "Ctrl+Q twice", "Send Ctrl+Q to agent"],
+  ["C", "Close room", "Ctrl+G twice", "Send Ctrl+G to agent"],
+  ["Shift+C", "Close project", "← Project", "Return to rooms"],
+  ["Delete", "Forget room permanently", "Scroll sidebar", "Browse agents"],
+  ["+", "Add an agent", "Ctrl+Q", "Stop room and exit"],
+  ["G", "Set the objective", "Ctrl+Q twice", "Send Ctrl+Q to agent"],
+  ["D", "Choose the driver", "", ""],
+  ["L", "Label the selected agent", "", ""],
+  ["Ctrl+Q", "Stop room and exit", "", ""],
   ["X", "Stop the selected agent", "", ""],
   ["Q", "Detach and keep agents running", "", ""],
   ["Click", "Select a room or agent", "", ""],
@@ -57,14 +66,16 @@ function helpScreen(width: number, height: number) {
     if (height >= shortcuts.length + 4) lines.push(cell("", width, ink, pane));
     lines.push(cell("", width));
     for (const [key, action, native, description] of shortcuts) {
-      lines.push(cell("   " + key, 10, accent) + cell(action, half - 10)
+      lines.push(cell("   " + key, 12, accent) + cell(action, half - 12)
         + cell("   " + native, 19, accent) + cell(description, width - half - 19));
     }
   } else {
     for (const line of ["  Dashboard", "  ← → Rooms   ↑ ↓ Agents   Enter Open/reopen", "  N New room   R Rename room   G Goal",
-      "  + Add agent   L Label agent   X Stop agent", "  D Driver   Q Detach", "  Ctrl+Q Stop room and exit from any screen",
-      "  Inside a room", "  Ctrl+S Next   Ctrl+A Previous", "  Click an agent name   F7 Full screen",
-      "  Ctrl+G Rooms   Twice sends Ctrl+G", "  Ctrl+Q twice sends Ctrl+Q"]) {
+      "  C Close room   Shift+C Close project", "  Delete Forget room permanently",
+      "  + Add agent   L Label agent   X Stop agent", "  D Driver   Q Detach   Ctrl+Q Stop and exit",
+      "  Inside a room", "  Ctrl+S Next   Ctrl+A Previous",
+      "  Ctrl+G Rooms   Ctrl+Q Stop and exit",
+      "  F7 Full screen   Double Ctrl+G/Q to send"]) {
       lines.push(cell(line, width, line === "  Dashboard" || line === "  Inside a room" ? accent : ink));
     }
   }
@@ -77,10 +88,10 @@ function footerActions(view: View, width: number, y: number, targets: DashboardT
   const { cell, accent, ink, pane } = palette;
   const wide = width >= 85;
   const actions: [string, string, string?][] = [];
-  if (view.exitRequest) {
-    if (!view.exitRequest.stopping) {
+  if (view.confirmation) {
+    if (!view.confirmation.stopping) {
       actions.push(["Enter Confirm", "\r"], ["Esc Cancel", "\x1b"]);
-      if (view.exitRequest.terminal && width >= 55) actions.push(["Ctrl+Q Send to agent", "\x11"]);
+      if (view.confirmation.action === "exit" && view.confirmation.terminal && width >= 55) actions.push(["Ctrl+Q Send to agent", "\x11"]);
     }
   } else if (view.help) {
     actions.push(["? / Esc Close shortcuts", "?"]);
@@ -132,8 +143,8 @@ function footerActions(view: View, width: number, y: number, targets: DashboardT
 export function renderDashboard(view: View, width: number, height: number, targets: DashboardTarget[] = []) {
   targets.length = 0;
   const { cell, ink, muted, accent, bg, amber, pane, focus, rule } = palette;
-  if (view.exitRequest && (width < 45 || height < 12)) {
-    return clear + (view.exitRequest.stopping ? "Stopping…" : "Enlarge window to confirm. Esc to cancel.");
+  if (view.confirmation && (width < 45 || height < 12)) {
+    return clear + (view.confirmation.stopping ? "Stopping…" : "Enlarge window to confirm. Esc to cancel.");
   }
   if (width < 45 || height < 12) return clear + "Enlarge window to 45 × 12. Q to detach.";
   // Keep the action row at the same height across the dashboard, prompts and help.
@@ -147,13 +158,34 @@ export function renderDashboard(view: View, width: number, height: number, targe
   // Half blocks give the action bar half a text row of padding on each side.
   const actions = band(actionY, footerActions(view, width, actionY, targets),
     cell("▄".repeat(width), width, pane, bg), cell("▀".repeat(width), width, pane, bg)) + reset;
-  if (view.exitRequest) {
-    const { room, stopping } = view.exitRequest;
-    const count = room?.sessions.length ?? 0;
+  if (view.confirmation) {
+    const request = view.confirmation;
+    const { room, stopping } = request;
+    const count = request.action === "exit" ? room?.sessions.length ?? 0
+      : request.rooms.reduce((n, r) => n + r.sessions.length, 0);
     const agents = count === 1 ? "1 managed agent" : count + " managed agents";
-    const question = stopping ? "Stopping " + agents + "…" : count ? "Stop " + agents + " and exit?" : "Exit the dashboard?";
-    const top = Math.floor((height - barHeight - 4) / 2);
+    const top = Math.floor((height - barHeight - 5) / 2);
     const line = (y: number, text: string, color = muted) => row(y, cell("   " + text, width, color));
+    if (request.action !== "exit") {
+      const project = request.action === "project";
+      const forget = request.action === "forget";
+      const size = request.rooms.length;
+      const title = project ? "Close project" : forget ? "Forget room" : "Close room";
+      const detail = project ? size + (size === 1 ? " room" : " rooms") + " · " + agents : agents;
+      return clear + row(top, cell("", 3) + (project
+        ? cell(basename(request.room.project), width - 6, ink, bg, true)
+        : roomTitle(request.room, width - 6)))
+        + line(top + 1, request.room.project)
+        + line(top + 3, stopping ? "Stopping " + agents + "…" : title + "?", accent)
+        + line(top + 4, detail + (count ? " will stop." : "."))
+        + (forget
+          ? line(top + 5, "Permanently erase room data and links.", amber)
+            + line(top + 6, "Project files and native chats stay.")
+          : line(top + 5, "Saved data stays. Reopen in this project")
+            + line(top + 6, "with abg start --room " + (project ? "NAME" : request.room.name)))
+        + actions;
+    }
+    const question = stopping ? "Stopping " + agents + "…" : count ? "Stop " + agents + " and exit?" : "Exit the dashboard?";
     return clear + (room ? row(top, cell("", 3) + roomTitle(room, width - 6)) : "")
       + line(top + 2, question, accent)
       + line(top + 3, count ? "Other rooms and external agents stay open." : "No managed agents will stop.")
@@ -172,22 +204,27 @@ export function renderDashboard(view: View, width: number, height: number, targe
   const spacious = height >= 24;
   const names: string[] = [];
   const roomRows = new Map<number, number>();
+  const closeRows = new Map<number, CloseTarget>();
   let active = 0;
   let previous = "";
   for (const [index, room] of view.rooms.entries()) {
     if (room.project !== previous) {
       if (previous || spacious) names.push(cell("", sidebar, muted, pane));
-      names.push(cell("   " + basename(room.project), sidebar, muted, pane, true));
+      closeRows.set(names.length, { close: "project", index });
+      names.push(cell("   " + basename(room.project), sidebar - 3, muted, pane, true)
+        + cell(" × ", 3, muted, pane));
       previous = room.project;
     }
     const current = selected === room;
     if (current) active = names.length;
     roomRows.set(names.length, index);
     const unread = room.units.reduce((n, member) => n + member.unread, 0);
-    const label = unread ? "•" + unread + "  " : room.units.length + "  ";
+    const label = unread ? "•" + unread : String(room.units.length);
     const color = current ? focus : pane;
-    names.push(cell((current ? "  › " : "    ") + room.name, sidebar - label.length, ink, color, current)
-      + cell(label, label.length, unread ? amber : muted, color));
+    if (current) closeRows.set(names.length, { close: "close", index });
+    names.push(cell((current ? "  › " : "    ") + room.name, sidebar - label.length - 4, ink, color, current)
+      + cell(" " + label, label.length + 1, unread ? amber : muted, color)
+      + cell(current ? " × " : "", 3, ink, color));
   }
   const lines: string[] = [];
   const line = (s = "", color = ink, bold = false) => lines.push(cell(s, content, color, bg, bold));
@@ -268,7 +305,11 @@ export function renderDashboard(view: View, width: number, height: number, targe
     }
     line(selected.cwd, muted);
   } else {
-    line("No local rooms yet.", accent, true);
+    line(view.hasClosedRooms ? "No open rooms." : "No local rooms yet.", accent, true);
+    if (view.hasClosedRooms) {
+      line("List saved rooms with abg pairs.", muted);
+      line("Reopen with abg start --room NAME.", muted);
+    }
     line("Press N to create a room here.", muted);
     line(process.cwd());
   }
@@ -278,8 +319,13 @@ export function renderDashboard(view: View, width: number, height: number, targe
   for (let i = 0; i < rows; i++) {
     output += esc + (i + 1) + ";1H";
     if (sidebar) {
-      const room = roomRows.get(first + i - start);
-      if (!view.prompt && i >= start && room !== undefined) targets.push({ x: 1, y: i + 1, width: sidebar, room });
+      const sideRow = first + i - start;
+      const room = roomRows.get(sideRow);
+      const close = closeRows.get(sideRow);
+      if (!view.prompt && i >= start) {
+        if (close) targets.push({ x: sidebar - 2, y: i + 1, width: 3, ...close });
+        if (room !== undefined) targets.push({ x: 1, y: i + 1, width: close ? sidebar - 3 : sidebar, room });
+      }
       const side = i === start - 1 ? cell("   ◆  AgentBridge", sidebar, accent, pane, true)
         : i >= start ? names[first + i - start] : undefined;
       output += side ?? cell("", sidebar, muted, pane);
@@ -323,10 +369,6 @@ function readRoom(room: Workspace): RoomView {
   } finally { store?.close(); }
 }
 
-function readRooms(root: string): RoomView[] {
-  return listWorkspaces(root).sort((a, b) => a.project.localeCompare(b.project) || a.name.localeCompare(b.name)).map(readRoom);
-}
-
 export async function dashboard(root: string, initial: string, instructions = true) {
   const { stdin, stdout } = process;
   const view: View = { rooms: [], room: 0, unit: 0, note: "", warnings: [] };
@@ -346,22 +388,39 @@ export async function dashboard(root: string, initial: string, instructions = tr
     if (frame !== last) { write(frame); last = frame; }
   };
   function refresh() {
-    if (done) return;
-    if (view.exitRequest) return render();
+    // A timer can see a half-started team while input is still disabled.
+    // The operation refreshes the dashboard once it has settled.
+    if (done || busy) return;
+    if (view.confirmation) return render();
     try {
       if (shell) {
         const saved = refreshWorkspace(root, view.rooms[view.room]);
-        if (!saved) return back();
+        if (!saved || saved.closed) return back();
         const current = readRoom(saved);
         view.rooms[view.room] = current;
         view.unit = Math.max(0, current.units.findIndex(u => u.id === shell?.selected));
         shell.refresh(current);
         return;
       }
-      const selectedId = view.rooms[view.room]?.units[view.unit]?.id;
-      view.rooms = readRooms(root);
-      view.room = Math.max(0, view.rooms.findIndex(room => room.dir === target));
+      const previous = view.rooms[view.room];
+      let selectedId: string | undefined = previous?.units[view.unit]?.id;
+      const workspaces = listWorkspaces(root);
+      view.hasClosedRooms = workspaces.some(room => room.closed);
+      view.rooms = workspaces.filter(room => !room.closed)
+        .sort((a, b) => a.project.localeCompare(b.project) || a.name.localeCompare(b.name)).map(readRoom);
+      const index = view.rooms.findIndex(room => room.dir === target);
+      if (index < 0) {
+        view.room = Math.max(0, Math.min(view.room, view.rooms.length - 1));
+        target = view.rooms[view.room]?.dir ?? "";
+        selectedId = undefined;
+        view.warnings = [];
+        lastCheck = 0;
+      } else view.room = index;
       const room = view.rooms[view.room];
+      if (input && previous && (previous.dir !== room?.dir || previous.registeredAt !== room.registeredAt || previous.name !== room.name)) {
+        input = undefined;
+        view.note = "The room changed. Prompt cancelled.";
+      }
       if (room && room.base === null) room.branch = currentBranch(room.cwd);
       view.unit = Math.max(0, room?.units.findIndex(u => u.id === (selectedId ?? room.driver)) ?? 0);
       if (room && Date.now() - lastCheck > 5000) {
@@ -395,7 +454,7 @@ export async function dashboard(root: string, initial: string, instructions = tr
     if (sendEscape) shell.input(Buffer.from([7, 7]));
   }
   function confirmExit() {
-    view.exitRequest = { room: view.rooms[view.room], terminal: shell };
+    view.confirmation = { action: "exit", room: view.rooms[view.room], terminal: shell };
     if (shell) {
       shell.dispose();
       shell = undefined;
@@ -404,8 +463,20 @@ export async function dashboard(root: string, initial: string, instructions = tr
     }
     render();
   }
+  function confirmRemoval(room: RoomView, action: "close" | "project" | "forget") {
+    const rooms = action === "project" ? view.rooms.filter(r => r.project === room.project) : [room];
+    view.confirmation = { action, room, rooms };
+    render();
+  }
   function ask(label: string, submit: (value: string) => Promise<void>, value = "") {
     input = { label, submit, value };
+  }
+  function updateTeam(room: RoomView, update: (store: TeamStore) => void) {
+    return withLineupLock(room, () => {
+      checkRegistration(root, room);
+      const store = new TeamStore(room.dir);
+      try { update(store); } finally { store.close(); }
+    });
   }
   function selectRoom(index: number) {
     const room = view.rooms[index];
@@ -430,13 +501,16 @@ export async function dashboard(root: string, initial: string, instructions = tr
     if (key === "n") return ask("New room name", async name => {
       const cwd = room ? (await reopenWorkspace(root, room)).cwd : process.cwd();
       const plan = planWorkspace(root, cwd, name);
-      if (plan.existing) throw new Error("That room already exists.");
+      if (plan.existing) throw new Error(plan.closed ? "Reopen with abg start --room " + name : "That room already exists.");
       const created = await openWorkspace(root, cwd, name);
       target = created.dir;
       lastCheck = 0;
-      await startClients(created, lineup(root, created.project), { instructions, defaults: true });
+      await startClients(root, created, lineup(root, created.project), { instructions, defaults: true });
     });
     if (!room) return;
+    if (key === "c" || key === "C" || key === "\x1b[3~") {
+      return confirmRemoval(room, key === "C" ? "project" : key === "c" ? "close" : "forget");
+    }
     if (key === "\x1b[D" || key === "\x1b[C" || key === "\t") {
       const n = view.rooms.length;
       selectRoom((view.room + (key === "\x1b[D" ? -1 : 1) + n) % n);
@@ -449,18 +523,13 @@ export async function dashboard(root: string, initial: string, instructions = tr
       await renameRoom(root, room, name);
       lastCheck = 0;
     });
-    if (key === "g") ask("Objective", async text => {
-      const store = new TeamStore(room.dir);
-      try { store.setGoal(text); } finally { store.close(); }
-    });
+    if (key === "g") ask("Objective", text => updateTeam(room, store => store.setGoal(text)));
     if (key === "d" && unit) ask(`Make ${unit.id} driver? Type yes`, async answer => {
-      if (answer !== "yes") return;
-      const store = new TeamStore(room.dir);
-      try { store.setDriver(unit.id); } finally { store.close(); }
+      if (answer === "yes") await updateTeam(room, store => store.setDriver(unit.id));
     });
     if (key === "+") ask("Agent command", async command => {
       const active = await reopenWorkspace(root, room);
-      await startClients(active, [command], { instructions, add: true });
+      await startClients(root, active, [command], { instructions, add: true });
     });
     if (key === "l" && unit) {
       const session = room.sessions.find(s => s.id === unit.id);
@@ -479,7 +548,7 @@ export async function dashboard(root: string, initial: string, instructions = tr
       ask("Start these agents", async names => {
         const active = await reopenWorkspace(root, room);
         const replace = names !== suggested;
-        await startClients(active, replace ? names.split(/\s+/) : defaults, { instructions, replace });
+        await startClients(root, active, replace ? names.split(/\s+/) : defaults, { instructions, replace });
       }, suggested);
     }
     if (key === "x" && unit) {
@@ -518,24 +587,33 @@ export async function dashboard(root: string, initial: string, instructions = tr
     const signals = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
     function handleKey(key: string) {
       if (!key || busy || shell || done) return;
-      const request = view.exitRequest;
+      const request = view.confirmation;
       if (request) {
         if (key === "\x1b" || key === "\x11" || key === "\x03") {
-          view.exitRequest = undefined;
-          shell = request.terminal;
+          view.confirmation = undefined;
+          shell = request.action === "exit" ? request.terminal : undefined;
           if (shell) shell.reconnect(key === "\x11");
           else refresh();
         } else if (key === "\r" && stdout.columns >= 45 && stdout.rows >= 12) {
-          if (!request.room?.sessions.length) return quit();
           busy = true;
           request.stopping = true;
           render();
-          stopRoom(request.room, request.room.sessions).then(quit, error => {
-            busy = false;
-            view.exitRequest = undefined;
+          const action = request.action === "exit"
+            ? request.room?.sessions.length ? stopRoom(request.room, request.room.sessions) : Promise.resolve()
+            : closeRooms(root, request.rooms, request.action === "forget");
+          action.then(() => {
+            if (request.action === "exit") return quit();
+            const project = basename(request.room.project);
+            view.note = request.action === "forget" ? "Room forgotten."
+              : request.action === "project" ? `Project closed · ${project}`
+              : `Room closed · ${project} / ${request.room.name}`;
+          }, error => {
             input = undefined;
             view.help = false;
             view.note = String(error);
+          }).finally(() => {
+            busy = false;
+            view.confirmation = undefined;
             refresh();
           });
         }
@@ -543,7 +621,7 @@ export async function dashboard(root: string, initial: string, instructions = tr
       }
       if (key === "\x11") return confirmExit();
       if (key === "\x03" || (!input && key.toLowerCase() === "q")) return quit();
-      if (!input) commands(key.length === 1 ? key.toLowerCase() : key);
+      if (!input) commands(key.length === 1 && key !== "C" ? key.toLowerCase() : key);
       else if (key === "\x1b") input = undefined;
       else if (key === "\x7f" || key === "\b") input.value = Array.from(input.value).slice(0, -1).join("");
       else if (key === "\r") {
@@ -558,14 +636,15 @@ export async function dashboard(root: string, initial: string, instructions = tr
     }
     function mouse(button: number, x: number, y: number) {
       if (busy || shell || done) return;
-      if ((button === 64 || button === 65) && !input && !view.help && !view.exitRequest) {
-        const overRooms = targets.some(t => "room" in t && x <= t.width);
+      if ((button === 64 || button === 65) && !input && !view.help && !view.confirmation) {
+        const overRooms = targets.some(t => ("room" in t || "close" in t) && x < t.x + t.width);
         return handleKey(overRooms ? (button === 64 ? "\x1b[D" : "\x1b[C") : (button === 64 ? "\x1b[A" : "\x1b[B"));
       }
       if (button !== 0) return;
       const hit = targets.find(t => t.y === y && x >= t.x && x < t.x + t.width);
       if (!hit) return;
       if ("key" in hit) return handleKey(hit.key);
+      if ("close" in hit) return confirmRemoval(view.rooms[hit.index], hit.close);
       if ("room" in hit) selectRoom(hit.room);
       else {
         view.unit = hit.unit;
