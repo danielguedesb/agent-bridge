@@ -1,4 +1,5 @@
-import { readFileSync, unlinkSync } from "node:fs";
+import { stopSessions } from "../team/sessions";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { cliInvocationName } from "../cli-invocation";
 import { DaemonLifecycle } from "../daemon-lifecycle";
@@ -31,6 +32,7 @@ export interface StopResult {
   portsLabel: string;
   daemonKilled: boolean;
   tuiKilled: boolean;
+  teamStopped?: number;
   /** Buffered per-target log lines (printed only when something happened). */
   details: string[];
   error?: unknown;
@@ -91,7 +93,7 @@ export async function runKill(args: string[] = []) {
       registered = listPairs(base);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.log(`⚠️  pair registry 不可读（${message}）——降级为状态目录扫描，仍会停止能找到的全部 pair。`);
+      console.log(`⚠️  Cannot read pair registry (${message}). Scanning state directories to stop all pairs found.`);
     }
     for (const pair of registered) {
       results.push(await stopPairEntry(base, pair));
@@ -123,8 +125,8 @@ export async function runKill(args: string[] = []) {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.log(
-        `⚠️  pair registry 不可读（${message}）——无法按目录定位 pair。` +
-          `运行 \`${cli} kill --all\` 可降级为全盘状态目录扫描，停止所有能找到的 pair。`,
+        `⚠️  Cannot read pair registry (${message}) or locate pairs by directory. ` +
+          `Run ${cli} kill --all to scan state directories and stop every pair found.`,
       );
       process.exitCode = 2;
     }
@@ -244,6 +246,12 @@ async function stopStateDir(label: string, stateDir: StateDirResolver, ports: Pa
       log,
     });
 
+    const teamStopped = await stopSessions(stateDir.dir);
+    if (teamStopped) log(`Stopped ${teamStopped} managed room client(s).`);
+    if (existsSync(join(stateDir.dir, "workspace.json")) && !lifecycle.readDaemonRecord() && !existsSync(stateDir.tuiPidFile)) {
+      // A room may share port numbers with unrelated processes. It never bound them.
+      return { label, portsLabel, daemonKilled: false, tuiKilled: false, teamStopped, details };
+    }
     lifecycle.markKilled();
     // Prefer the daemon's own advertised proxyUrl over the slot's computed port:
     // the legacy/manual kill path resolves ports heuristically (e.g. the legacy
@@ -259,7 +267,7 @@ async function stopStateDir(label: string, stateDir: StateDirResolver, ports: Pa
         : `ws://127.0.0.1:${ports.proxyPort}`;
     const tuiKilled = await killManagedCodexTui(stateDir, proxyUrl, log);
     const daemonKilled = await lifecycle.kill();
-    return { label, portsLabel, daemonKilled, tuiKilled, details };
+    return { label, portsLabel, daemonKilled, tuiKilled, teamStopped, details };
   } catch (error) {
     log(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
     return { label, portsLabel, daemonKilled: false, tuiKilled: false, details, error };
@@ -295,16 +303,12 @@ function printKnownPairs(base: string) {
 function describeStopped(result: StopResult): string {
   const parts: string[] = [];
   if (result.daemonKilled) parts.push("daemon");
+  if (result.teamStopped) parts.push(`${result.teamStopped} room client(s)`);
   if (result.tuiKilled) parts.push("Codex TUI");
-  return `${result.label}（${parts.join(" + ")}）`;
+  return `${result.label} (${parts.join(" + ")})`;
 }
 
-/**
- * Render the kill report. Pure (no I/O) so the exact shape is unit-testable.
- * Design constraint from real-world use: the person running `abg kill` is
- * already debugging something — the output must answer, at a glance,
- * "停了什么、什么本来就没在跑、什么失败了、还有什么会让它复活".
- */
+/** Summarize stopped, idle and failed targets, including how to restart. */
 export function formatKillReport(
   results: StopResult[],
   frontends: ProcessListEntry[],
@@ -316,9 +320,9 @@ export function formatKillReport(
     return lines;
   }
 
-  const stopped = results.filter((r) => (r.daemonKilled || r.tuiKilled) && !r.error);
+  const stopped = results.filter((r) => (r.daemonKilled || r.tuiKilled || r.teamStopped) && !r.error);
   const failed = results.filter((r) => r.error);
-  const idle = results.filter((r) => !r.daemonKilled && !r.tuiKilled && !r.error);
+  const idle = results.filter((r) => !r.daemonKilled && !r.tuiKilled && !r.teamStopped && !r.error);
 
   // Per-target detail blocks ONLY for targets where something actually happened —
   // idle pairs collapse into one summary line instead of 3+ noise lines each.
@@ -328,19 +332,21 @@ export function formatKillReport(
   }
   if (stopped.length > 0 || failed.length > 0) lines.push("");
 
-  lines.push(`总结（共 ${results.length} 个目标）:`);
+  lines.push(`Targets checked: ${results.length}`);
   if (stopped.length > 0) {
-    lines.push(`  ✅ 已停止 ${stopped.length} 个: ${stopped.map(describeStopped).join(", ")}`);
+    lines.push(`  ✅ Stopped (${stopped.length}) — ${stopped.map(describeStopped).join(", ")}`);
   }
   if (idle.length > 0) {
-    lines.push(`  ⚪ 本来就没在运行 ${idle.length} 个: ${idle.map((r) => r.label).join(", ")}`);
+    lines.push(`  ⚪ Already idle (${idle.length}) — ${idle.map((r) => r.label).join(", ")}`);
   }
   if (failed.length > 0) {
-    lines.push(`  ❌ 失败 ${failed.length} 个: ${failed.map((r) => r.label).join(", ")}（详见上方日志）`);
+    lines.push(`  ❌ Failed (${failed.length}) — ${failed.map((r) => r.label).join(", ")} (see log above)`);
   }
   lines.push("");
 
-  if (stopped.length > 0) {
+  if (stopped.length && stopped.every(r => !r.daemonKilled && !r.tuiKilled)) {
+    lines.push("Room workspaces preserved. Run abg start to reopen.");
+  } else if (stopped.length > 0) {
     // Keep the sibling `codex` hint phrased in the SAME binary name the caller
     // built restartCommand from (its leading token), so kill never mixes
     // `abg claude` with `agentbridge codex`.
@@ -350,22 +356,19 @@ export function formatKillReport(
       `Please restart Claude Code (\`${restartCommand}\`), switch to a new conversation, or run \`/resume\` to fully disconnect.`,
     );
     lines.push(
-      "ℹ️  已写入 killed 哨兵：被停止的 pair 不会被自动复活；" +
-        `下次 \`${restartCommand}\` / \`${cliName} codex\` 会清除哨兵并用当前安装版本启动全新 daemon。`,
+      "The killed sentinel prevents automatic restarts. " +
+        `Run ${restartCommand} or ${cliName} codex to clear it and start a new daemon with the installed version.`,
     );
   } else {
     lines.push("No running AgentBridge daemon or managed Codex TUI found.");
-    lines.push("ℹ️  目标 pair 都没有在运行的进程——如果你仍看到 AgentBridge 活动，见下方前端提示。");
   }
 
   if (frontends.length > 0) {
     lines.push(
-      `⚠️  检测到 ${frontends.length} 个仍在运行的 Claude Code 桥接前端 (pid ${frontends
-        .map((f) => f.pid)
-        .join(", ")})：`,
+      `⚠️  Claude Code bridge processes still running (${frontends.length}) — PIDs ${frontends.map((f) => f.pid).join(", ")}`,
     );
-    lines.push("    它们现在处于待机状态、不会复活已停止的 daemon；但旧窗口里加载的插件代码");
-    lines.push("    不会自动更新——升级后需要新版本时，请关闭并重开对应的 Claude Code 窗口。");
+    lines.push("    These processes stay idle while the daemon is stopped.");
+    lines.push("    After upgrading, close and reopen the affected Claude Code windows to load the new plugin.");
   }
 
   lines.push("Registry entries were preserved. Use `abg pairs rm <name|id>` to stop and release a slot.");

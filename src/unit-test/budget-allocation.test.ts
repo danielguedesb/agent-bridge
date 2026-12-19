@@ -93,10 +93,10 @@ describe("v3 P4 — runway-difference balance criterion (§3.4)", () => {
     expect(state.phase).toBe("balance");
     expect(state.drift.heavier).toBe("claude"); // shorter runway = heavier
     expect(state.drift.lighter).toBe("codex");
-    expect(state.directiveToClaude).toContain("剩余可工作时间");
+    expect(state.directiveToClaude).toContain("remaining work time");
     expect(state.directiveToClaude).toContain("~1.0h");
     expect(state.directiveToClaude).toContain("~10.0h");
-    expect(state.directiveToClaude).toContain("优先派给 Codex");
+    expect(state.directiveToClaude).toContain("Assign new independent tasks to Codex first");
   });
 
   test("② double gate: ratio<50 but gap<2h → balanced (not flagged)", () => {
@@ -135,8 +135,8 @@ describe("v3 P4 — runway-difference balance criterion (§3.4)", () => {
     expect(state.drift.heavier).toBe("claude"); // warnUtil 45 > 20
     expect(state.drift.lighter).toBe("codex");
     // warnUtil-basis text, not the runway phrasing.
-    expect(state.directiveToClaude).toContain("用量比例漂移");
-    expect(state.directiveToClaude).not.toContain("剩余可工作时间");
+    expect(state.directiveToClaude).toContain("usage imbalance");
+    expect(state.directiveToClaude).not.toContain("remaining work time");
   });
 
   test("§3.4 invariant 6: a rate-limited side suppresses balance advice", () => {
@@ -211,9 +211,9 @@ describe("v3 P4 — underutilization advice (§3.4)", () => {
     );
     expect(state.phase).toBe("underutilized");
     expect(state.underutilization.recommended).toBe(true);
-    expect(state.directiveToClaude).toContain("欠载");
-    expect(state.directiveToClaude).toContain("作废");
-    expect(state.directiveToClaude).toContain("提高并行");
+    expect(state.directiveToClaude).toContain("underutilized");
+    expect(state.directiveToClaude).toContain("headroom below");
+    expect(state.directiveToClaude).toContain("Delegate only when it improves the outcome");
   });
 
   test("④ will-fill (high burn) → no underutilization", () => {

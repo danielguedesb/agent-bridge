@@ -1,74 +1,46 @@
 # AgentBridge
 
-> A local, MIT-licensed developer tool that lets two AI coding agents — Claude Code (Anthropic) and Codex (OpenAI) — collaborate in real time inside one working session. It relays messages between an MCP channel and the Codex app-server protocol so the two agents can cross-review each other's diffs, split tasks, and hand work off across quota limits. It runs entirely on the developer's machine, has zero runtime dependencies, and is not a hosted service.
+This fork builds on [the original Claude Code and Codex bridge](https://github.com/raysonmeng/agent-bridge).
 
-## Facts
+AgentBridge is a local, MIT-licensed CLI for coding teams. Each client retains its own context, model, tools, skills, permissions and native interface. The user can set the goal and choose the driver. Clients coordinate through explicit messages, assignments and independent reviews.
 
-- Name: AgentBridge
-- License: MIT
-- Latest version: v0.1.24
-- Install (CLI): `npm install -g @raysonmeng/agentbridge`
-- npm package: @raysonmeng/agentbridge
-- Repository: https://github.com/raysonmeng/agent-bridge
-- Website: https://raysonmeng.github.io/agent-bridge/
-- Author: raysonmeng (https://x.com/raysonmeng)
-- Platforms: macOS and Linux (Windows not officially supported yet)
-- Runtime: Bun (required — Node.js alone is not sufficient)
-- Tests: 1,700+
-- Runs 100% locally; no accounts, API keys, or servers needed for AgentBridge itself (uses your existing Claude Code and Codex logins). Raw work never leaves the machine.
+- [Repository and setup](https://github.com/danielguedesb/agent-bridge#quick-start)
+- [Local rooms](https://github.com/danielguedesb/agent-bridge/blob/master/docs/LOCAL-ROOMS.md)
+- [Cross-machine rooms](https://github.com/danielguedesb/agent-bridge/blob/master/docs/manual/manual-en.md)
+- [Security](https://github.com/danielguedesb/agent-bridge/blob/master/docs/11-security.md)
 
-## What it is
+## Local teams
 
-- A local bridge that connects Claude Code and Codex in one workflow, in the same working session.
-- Two-process architecture: a foreground MCP client (`bridge.ts`, started by Claude Code via the AgentBridge plugin) and a persistent background daemon (`daemon.ts`) that owns the Codex app-server proxy and bridge state. The daemon survives Claude Code restarts; the foreground reconnects with exponential backoff.
-- An experimental setup for human-in-the-loop collaboration between multiple agents. The human steers; the agents coordinate.
+The source build uses Bun 1.3.11 or newer. The dashboard runs on macOS and Linux. Each managed interactive client owns a pseudo-terminal. The published CLI may lag behind the source build.
 
-## What it is NOT
+- `abg start` opens the dashboard and starts the first built-in client. In a new project it opens the `main` room in your current checkout. Existing rooms keep their location, including older worktrees. Reopen an older `default` room with `abg start --room default`.
+- Each room automatically remembers its own lineup. `abg start --room potato claude codex agy agy` requests at least one Claude Code, one Codex and two Antigravity clients. Repeating the command adds only missing clients. A shorter list keeps extras.
+- `abg add --room potato agy` always appends an Antigravity client to the room and its saved lineup. The dashboard's `+` does the same for any chosen client.
+- `abg start claude codex --save` sets a project template for new rooms. Without an explicit lineup or template, a new room discovers installed clients among Claude Code, Codex and Google Antigravity. Room lineups and templates never save full-access permissions.
+- Without `--goal`, new interactive built-in teammates start when opened or first assigned a task. On assignment, a fixed native command-line prompt asks the new client to check its own inbox.
+- With `--goal`, built-in interactive clients start with an initial prompt. Other executables and `abg run` start immediately.
+- `abg start --room tests --background codex claude` gives Codex an interactive terminal and starts Claude turns on demand.
+- `abg attach` reopens the dashboard. Click a room, then click an agent to select it. Press `Enter` to open it. The footer offers clickable `N New room`, `+ Add agent` and `G Goal` actions as space allows. Press `?` for shortcuts and `?` or `Esc` to close help. `Q` detaches and keeps the sessions running.
+- Click a sidebar name or press `Ctrl+S` for the next agent and `Ctrl+A` for the previous one. Scroll over the sidebar to browse without switching. Arrow keys go to the active agent.
+- In full screen (`F7`) or with one interactive agent, both switching shortcuts go to the client. Click the back arrow or `Ctrl+G` in the sidebar to return to the dashboard. Pressing `Ctrl+G` works even when the sidebar is hidden.
+- `abg stop --room potato` ends managed sessions and keeps the files, goal and lineup. Reopen with `abg start --room potato`. Managed Claude Code, Codex and Antigravity clients can each [resume their own linked conversation](https://github.com/danielguedesb/agent-bridge/blob/master/docs/LOCAL-ROOMS.md#reopen-a-conversation), even with repeated clients. Background workers wait for new work.
+- Claude Code uses `--session-id`. Interactive Codex needs a team MCP call such as `team_status` reporting the root `sessionId`. Antigravity reports `conversation_id` through a temporary title command for that process. This replaces any custom terminal title during the session and installs no hooks on disk.
+- Unsupported clients and members without a link or available history start fresh with a notice. AgentBridge never uses `--last`, replays old tasks or saves permission flags. Manual `abg run` sessions and classic pairs keep their existing behavior.
+- `abg run CLIENT` joins from another terminal. Clients can participate via shell commands or a stdio MCP server.
+- `abg team` shows the objective, driver, participants, work assignments, unread counts and potential overlaps with other rooms.
 
-- Not a hosted service or multi-tenant system.
-- Not a generic orchestration framework for arbitrary agent backends.
-- Not a hardened security boundary between tools you do not trust.
+`abg start`, `abg add`, `abg run` and `abg agy` create rooms in the current checkout by default. The explicit `--in-place` flag still works. On the dashboard, press `N` and enter a name to start another room in place. The dashboard warns when rooms share a checkout because they share the branch and file changes.
 
-## Three core benefits
+For isolation, use `abg start --room review --worktree` to create a separate Git worktree on `abg/review` from the locally available default branch. Specifying `--base REF` implies `--worktree`. Choose `--base HEAD` to start from the current commit.
 
-- Cross-review, not just cross-talk: Codex implements; Claude reviews the diff in real time inside the same session and pushes change requests straight back into Codex's thread. Two providers holding each other accountable, no copy-paste.
-- Task splits from one prompt: ask either agent to propose a division of labor with the other; they negotiate who does what before writing code.
-- Quota relay for overnight runs: when one side's subscription window runs dry it stops cleanly at a turn boundary, writes a checkpoint, and hands off, so a long job keeps moving instead of dying at a limit. Requires the companion tool agent-quota-guard.
+Launching clients installs AgentBridge sections in `CLAUDE.md` and `AGENTS.md` in the room's workspace. Use `--no-instructions` to skip updates. Neither `abg start --plan` nor `abg attach` updates the files. Use `abg init --instructions` to update the rules without starting clients.
 
-## How it compares
+Each harness can use native subagents within its scope. The parent owns communication and review. A read-only reviewer is a collaboration role. The native client controls actual permissions.
 
-- vs two terminals + copy-paste: with two terminals the human is the message bus, ferrying text by hand. AgentBridge automates the relay — messages flow on their own, a busy-guard blocks replies during an active turn, and noisy intermediate events are filtered.
-- vs a one-way delegation plugin (e.g. openai/codex-plugin-cc): those let a host call Codex and get one answer back (request in, response out, no standing peer). AgentBridge keeps both agents live as persistent peers, and either side can push a message mid-turn, not only at call boundaries.
-- vs an external orchestrator: a god-process scheduling dumb terminals is top-down (one brain, N workers that never talk). AgentBridge is peer-to-peer — two full agents converse in-session, propose their own splits, and review each other.
+AgentBridge never types peer messages into interactive terminals. An already-open client may need a reminder to check its inbox. The operator approves or declines native permission prompts.
 
-## Quick start (4 steps)
+Only `AGENTBRIDGE_SAFE=0` requests full permissions for Claude Code, Codex and agy. Use `--safe` to suppress automatic bypass for one launch. Explicit client permission flags still apply. Only grant full access in a trusted workspace.
 
-1. Install Bun: `curl -fsSL https://bun.sh/install | bash`
-2. Install the CLI: `npm install -g @raysonmeng/agentbridge` (postinstall best-effort registers the Claude Code plugin)
-3. Start Claude Code with the bridge channel: `abg claude`
-4. In another terminal, start Codex on the same bridge: `abg codex`
+## Classic pair
 
-`abg` is a short alias for `agentbridge`. Both agents launch with max-permission defaults so an unattended pair does not stop for each prompt; add `--safe` (or set AGENTBRIDGE_SAFE=1) for normal permission prompts. Only run the default mode in a workspace you trust.
-
-## Key CLI commands
-
-- `abg init` — install plugin, check dependencies, generate `.agentbridge/config.json`
-- `abg claude [args]` — start Claude Code with the push channel enabled
-- `abg codex [args]` — start Codex TUI connected to the AgentBridge daemon (auto-resumes the pair's last thread; `--new` for a fresh one)
-- `abg budget [--json]` — both agents' subscription quota snapshot (5h/weekly windows, drift, pause state)
-- `abg doctor [--json]` — read-only diagnosis of env, daemon health, build drift
-- `abg pairs` — list/remove/prune registered pairs (one pair per project directory)
-- `abg kill [--all]` — stop the pair's daemon and managed Codex TUI
-
-## How it was built
-
-AgentBridge was largely built by Claude Code and Codex collaborating through it — the very tool they were building together. Every PR written by one agent was reviewed by the other, with a human steering. It is its own proof of concept.
-
-## Roadmap
-
-- More adapters: which agent is wired in next is a public vote at https://github.com/raysonmeng/agent-bridge/issues/212 (candidates include OpenCode and Gemini CLI).
-- Capability mesh: rooms of agents across machines that advertise capabilities and route work accordingly (v3 cross-network preview ships behind experimental commands today).
-
-## Companion tool
-
-- agent-quota-guard (https://github.com/raysonmeng/agent-quota-guard) — enables the quota-relay / slowdown-line / auto-resume feature. Optional; everything else works without it.
+The dedicated Claude Code and Codex proxy remains available. Run `abg init`, then `abg claude` and `abg codex` from separate terminals in the same project. Claude uses an MCP channel and Codex runs behind a local app-server proxy. Optional [agent-quota-guard](https://github.com/raysonmeng/agent-quota-guard) integration provides quota coordination and resume support.

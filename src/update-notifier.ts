@@ -273,7 +273,7 @@ export async function maybeNotifyUpdate(deps: NotifierDeps = {}): Promise<Update
             const args = ["install", "-g", `${PACKAGE_NAME}@latest`];
             const result = installUpdate(cmd, args);
             if (result.ok) {
-              print("AgentBridge CLI updated. 请重新运行命令。");
+              print("AgentBridge CLI updated. Run the command again.");
               print("Plugin: in Claude, run `/plugin marketplace update agentbridge` and then `/reload-plugins`.");
               return "updated";
             }

@@ -310,7 +310,7 @@ describe("Broker @all owner gate + roster (§5 agent→room)", () => {
     stop = undefined;
   });
 
-  test("the room OWNER may @所有人 (mentions ['*']) — members receive it", async () => {
+  test("the room OWNER may @all (mentions ['*']) — members receive it", async () => {
     const { broker, alice, bob, url } = await start(); // alice = createdBy (owner)
     stop = () => broker.stop();
     const b = await WsClient.connect(url);
@@ -329,7 +329,7 @@ describe("Broker @all owner gate + roster (§5 agent→room)", () => {
     b.close();
   });
 
-  test("a non-owner member is DENIED @所有人 — and the message never reaches the room", async () => {
+  test("a non-owner member is DENIED @all — and the message never reaches the room", async () => {
     const { broker, alice, bob, url } = await start();
     stop = () => broker.stop();
     const a = await WsClient.connect(url);
@@ -406,7 +406,7 @@ describe("Broker @all owner gate + roster (§5 agent→room)", () => {
     m.close();
   });
 
-  test("a room chat @所有人 is QUEUED for an OFFLINE member and drained on reconnect (the cross-machine @ claim)", async () => {
+  test("a room chat @all is QUEUED for an OFFLINE member and drained on reconnect (the cross-machine @ claim)", async () => {
     const { broker, alice, bob, url } = await start();
     stop = () => broker.stop();
     // bob is a MEMBER but OFFLINE during the publish window (e.g. another machine's agent away).

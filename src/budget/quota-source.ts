@@ -212,7 +212,7 @@ function normalizeTopLevelBucket(record: Record<string, unknown>, util: number, 
   }
   // Unknown reset (claude's non-resettable bucket shape emits reset_epoch:null,
   // see agent-bridge#103) is still a DISPLAYABLE reading: keep the window with
-  // resetEpoch=0 — render shows 重置 未知, and isDecisionGrade() rejects it for
+  // resetEpoch=0 — render shows reset unknown, and isDecisionGrade() rejects it for
   // interventions (no fresh window), so the degraded record is display-only.
   // The information floor against fabricated readings lives in the caller: a
   // record with no actual util field never reaches this point.

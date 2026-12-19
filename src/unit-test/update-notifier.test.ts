@@ -160,7 +160,7 @@ describe("maybeNotifyUpdate — interactive prompt", () => {
 
     expect(decision).toBe("updated");
     expect(installs).toEqual([["npm", "install", "-g", `${PACKAGE_NAME}@latest`]]);
-    expect(out.join("\n")).toContain("请重新运行命令");
+    expect(out.join("\n")).toContain("Run the command again.");
     expect(out.join("\n")).toContain("/plugin marketplace update agentbridge");
   });
 

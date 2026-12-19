@@ -8,7 +8,7 @@
  * ----------------------------------
  * This class deliberately does NOT unify the call sites' timeout values,
  * fail-open behavior, or resolve-vs-reject semantics — arch-review noted those
- * are "各自为政" (each site's own policy) and must stay that way. The registry
+ * depend on the caller and must stay that way. The registry
  * only owns the mechanical bookkeeping:
  *   - keeping an id → { promise settlers, timer } map
  *   - arming / disarming a per-call timeout

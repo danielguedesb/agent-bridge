@@ -750,7 +750,7 @@ describe("get_budget tool (handleGetBudget)", () => {
   test("returns unavailable text when no snapshot is cached", async () => {
     const adapter = new ClaudeAdapter() as any;
     const result = await adapter.handleGetBudget();
-    expect(result.content[0].text).toContain("预算感知不可用");
+    expect(result.content[0].text).toContain("Budget data unavailable");
     expect(result.isError).toBeUndefined();
   });
 
@@ -758,9 +758,9 @@ describe("get_budget tool (handleGetBudget)", () => {
     const adapter = new ClaudeAdapter() as any;
     adapter.setBudgetSnapshot(snapshot);
     const result = await adapter.handleGetBudget();
-    expect(result.content[0].text).toContain("【预算快照 · 账号级】");
-    expect(result.content[0].text).toContain("Claude：");
-    expect(result.content[0].text).toContain("Codex：未知（探测不可用）");
+    expect(result.content[0].text).toContain("Claude · 5h");
+    expect(result.content[0].text).toContain("Codex unknown (probe unavailable)");
+    expect(result.content[0].text).toContain("Codex unknown (probe unavailable)");
   });
 
   test("clearing the snapshot reverts to unavailable text", async () => {
@@ -768,7 +768,7 @@ describe("get_budget tool (handleGetBudget)", () => {
     adapter.setBudgetSnapshot(snapshot);
     adapter.setBudgetSnapshot(null);
     const result = await adapter.handleGetBudget();
-    expect(result.content[0].text).toContain("预算感知不可用");
+    expect(result.content[0].text).toContain("Budget data unavailable");
   });
 
   // Fresh-if-stale + single-flight (v3 P5). wallNow + budgetFreshTtlMs are
@@ -786,7 +786,7 @@ describe("get_budget tool (handleGetBudget)", () => {
     adapter.setBudgetSnapshot({ ...snapshot, updatedAt: NOW_SEC - 10 }); // 10s old < 25s TTL
     const result = await adapter.handleGetBudget();
     expect(calls).toBe(0);
-    expect(result.content[0].text).toContain("【预算快照 · 账号级】");
+    expect(result.content[0].text).toContain("[Account budget]");
   });
 
   test("stale cache triggers an on-demand refresh and renders + caches the fresh snapshot", async () => {
@@ -805,7 +805,7 @@ describe("get_budget tool (handleGetBudget)", () => {
     adapter.setRequestFreshSnapshot(async () => null); // daemon unavailable / timeout
     adapter.setBudgetSnapshot({ ...snapshot, updatedAt: NOW_SEC - 60 });
     const result = await adapter.handleGetBudget();
-    expect(result.content[0].text).toContain("【预算快照 · 账号级】"); // rendered from cache, not unavailable
+    expect(result.content[0].text).toContain("[Account budget]"); // rendered from cache, not unavailable
   });
 
   test("concurrent stale get_budget calls share ONE in-flight refresh (single-flight)", async () => {

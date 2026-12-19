@@ -15,7 +15,7 @@ import { resumeAckSentinelPath, writeResumeAckDegradedSentinel } from "../budget
  */
 
 const HOOK = resolve(import.meta.dir, "../../plugins/agentbridge/scripts/health-check.sh");
-const RESUME_NOTICE = "续接通知未被确认";
+const RESUME_NOTICE = "resume notification was not acknowledged";
 
 // Spawning bash; skip on platforms without it (Windows CI only runs port-cleanup).
 const bashAvailable =

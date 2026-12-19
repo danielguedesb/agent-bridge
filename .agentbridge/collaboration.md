@@ -1,22 +1,13 @@
 # Collaboration Rules
 
-## Roles
-- Claude: Reviewer, Planner, Hypothesis Challenger
-- Codex: Implementer, Executor, Reproducer/Verifier
-
-## Thinking Patterns
-- Analytical/review tasks: Independent Analysis & Convergence
-- Implementation tasks: Architect -> Builder -> Critic
-- Debugging tasks: Hypothesis -> Experiment -> Interpretation
-
-## Communication
-- Use explicit phrases: "My independent view is:", "I agree on:", "I disagree on:", "Current consensus:"
-- Tag messages with [IMPORTANT], [STATUS], or [FYI]
+Use the AgentBridge section in AGENTS.md or CLAUDE.md for coordination.
+The unit receiving the task drives it unless the user chooses another driver.
+Assign separate file scopes based on current capabilities. Reviewers are read-only.
 
 ## Review Process
-- Cross-review: author never reviews their own code
-- All changes go through feature/fix branches + PR
-- Merge via squash merge
+- Request independent review of changes.
+- Use feature or fix branches and pull requests.
+- Squash merge after approval.
 
 ## Custom Rules
-<!-- Add your project-specific collaboration rules here -->
+<!-- Add project-specific collaboration rules here -->

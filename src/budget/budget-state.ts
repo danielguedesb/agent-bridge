@@ -1,5 +1,6 @@
+import { AGENT_LABEL, pct, usageLine } from "./format-usage";
 import { matchingGateReset } from "./budget-gate";
-import { formatBeijing } from "./format-time";
+import { BEIJING_TZ_LABEL, formatBeijing } from "./format-time";
 import {
   agentShouldAdmitClose,
   agentShouldPause,
@@ -47,28 +48,16 @@ interface PauseTrigger {
   reason: string;
 }
 
-const AGENT_LABEL: Record<AgentName, string> = {
-  claude: "Claude",
-  codex: "Codex",
-};
-
 // R5 v1 Codex tier bands use warnUtil, not gateUtil: model/effort economy is a
 // soft-cost control, while gateUtil remains reserved for R4 hard pause gating.
 const CODEX_BALANCED_WARN_UTIL = 60;
 const CODEX_ECO_WARN_UTIL = 80;
 const CLAUDE_ADVICE_WARN_UTIL = 80;
 
-function pct(value: number): string {
-  return `${Math.round(value * 10) / 10}%`;
-}
-
-function formatEpoch(epoch: number | null): string {
-  return formatBeijing(epoch);
-}
-
 function usageSummary(name: AgentName, usage: AgentUsage | null): string {
-  if (!usage) return `${AGENT_LABEL[name]} 未知`;
-  return `${AGENT_LABEL[name]} gate=${pct(usage.gateUtil)} warn=${pct(usage.warnUtil)} 5h重置=${formatEpoch(usage.fiveHour?.resetEpoch ?? 0)}（北京时间）`;
+  const summary = usageLine(name, usage);
+  if (!usage) return summary;
+  return `${summary} 5h reset=${formatBeijing(usage.fiveHour?.resetEpoch)} (${BEIJING_TZ_LABEL})`;
 }
 
 function resumeAfterEpoch(
@@ -151,7 +140,7 @@ type AllocationBasis = "warn" | "runway";
 
 /**
  * The balance routing decision. `drift.pct` is ALWAYS the warnUtil diff (stable
- * display contract for `snapshot.driftPct` and the 漂移 readout); only
+ * display contract for `snapshot.driftPct` and the drift readout); only
  * heavier/lighter switch to the runway criterion when BOTH sides have a
  * confident runway. Otherwise it is exactly the legacy `driftFor` (§3.4 #2/#3).
  */
@@ -176,9 +165,9 @@ function allocationDrift(
   };
 }
 
-/** Format a duration in seconds as 「~X.Xh」 for the runway balance directive. */
+/** Format a duration in seconds as `~X.Xh` for the runway balance directive. */
 function runwayHoursText(runway: RunwayEstimate | null): string {
-  if (!runway) return "未知";
+  if (!runway) return "unknown";
   return `~${(runway.seconds / 3600).toFixed(1)}h`;
 }
 
@@ -213,10 +202,9 @@ function underutilizationState(
   if (top === null) return { recommended: false, reason: null };
   const hoursToReset = Math.max(0, (top.resetEpoch - now) / 3600);
   const reason = [
-    "【预算协调 · 账号级】额度将欠载，建议提高并行/委派密度。",
-    `${AGENT_LABEL[top.agent]} 按当前燃尽率周窗口刷新时只会用到 ~${pct(top.projected)}，` +
-      `距刷新还有 ~${hoursToReset.toFixed(1)}h —— 建议拆更多并行子任务/提高委派密度，` +
-      `否则约 ${pct(top.waste)} 周额度将作废。`,
+    "[Account budget] Weekly quota is underutilized. Delegate only when it improves the outcome.",
+    `At this pace ${AGENT_LABEL[top.agent]} will use ~${pct(top.projected)} by the weekly reset in ` +
+      `~${hoursToReset.toFixed(1)}h. That leaves ${pct(top.waste)} headroom below the configured target.`,
   ].join("\n");
   return { recommended: true, reason };
 }
@@ -229,38 +217,32 @@ export function renderBudgetInterventionDirective(
   resumeEpoch: number | null,
   cfg: BudgetConfig,
 ): string {
-  const resumeText = `预计恢复时间（以实测为准；提前刷新会更早解除）：${formatEpoch(resumeEpoch)}。`;
-  // v3.2: resume happens per-window at `util < dynamicPauseAt − resumeHysteresisPct`
-  // (or window reset), NOT at resumeBelow — the dynamic line is the sole strategy.
-  const resumeCondSingle = `各窗口 util 回落至动态暂停线 − ${pct(cfg.maximize.resumeHysteresisPct)} 以下或对应窗口刷新`;
-  const resumeCondBoth = `各窗口 util 都回落至动态暂停线 − ${pct(cfg.maximize.resumeHysteresisPct)} 以下或对应窗口刷新`;
-  if (side === "claude") {
-    return [
-      "【预算协调 · 账号级】Claude 侧额度紧张，进入接力模式。",
-      `触发方：Claude；原因：${reason}。`,
-      `${usageSummary("claude", claude)}；${usageSummary("codex", codex)}。`,
-      `恢复参考：Claude ${resumeCondSingle} 且没有有效 rate_limit；${resumeText}`,
-      "请立即交接：把剩余任务清单、关键上下文、产出位置、验收标准打包成一条 reply 发给 Codex。",
-      "交接后 Claude 停手；要求 Codex 在单 turn 内尽量完成，尾巴写 checkpoint，暂停期不要期待 Claude 回复。",
-    ].join("\n");
-  }
-
-  if (side === "codex") {
-    return [
-      "【预算协调 · 账号级】Codex 侧额度紧张，暂停委派。",
-      `触发方：Codex；原因：${reason}。`,
-      `${usageSummary("claude", claude)}；${usageSummary("codex", codex)}。`,
-      `恢复参考：Codex ${resumeCondSingle} 且没有有效 rate_limit；${resumeText}`,
-      "请 Claude 写 checkpoint，并可 solo 推进不依赖 Codex 的独立部分；不要继续向 Codex 委派，标注清楚分工断点。",
-    ].join("\n");
-  }
-
+  const target = side === "both" ? "Claude and Codex" : AGENT_LABEL[side];
+  const guidance = {
+    claude: [
+      "Claude is low on quota. Hand off immediately.",
+      "Send Codex one reply with the remaining tasks, context, output locations and acceptance criteria. " +
+        "In that reply, ask Codex to do as much as possible in one turn, checkpoint any unfinished work " +
+        "and expect no reply from Claude during the pause. Stop after sending the handoff.",
+    ],
+    codex: [
+      "Codex is low on quota. Pause delegation.",
+      "Claude can continue independent work. Write a checkpoint recording where delegation stopped.",
+    ],
+    both: [
+      "Both agents are low on quota. Joint pause in effect.",
+      "Finish the current step, write a checkpoint and stop delegating. Wait for recovery before retrying replies to Codex.",
+    ],
+  } as const;
+  const [notice, action] = guidance[side];
   return [
-    "【预算协调 · 账号级】进入联合暂停。",
-    `触发方：双方；原因：${reason}。`,
-    `${usageSummary("claude", claude)}；${usageSummary("codex", codex)}。`,
-    `恢复条件：Claude 与 Codex 的 ${resumeCondBoth}，且没有有效 rate_limit；${resumeText}`,
-    "请收尾当前步、写 checkpoint、停止继续委派；pause 期间不要重试向 Codex 发送 reply。",
+    `[Account budget] ${notice}`,
+    `${target} triggered the pause. ${reason}`,
+    `${usageSummary("claude", claude)} · ${usageSummary("codex", codex)}`,
+    `Resume once each affected window has reset or fallen below the dynamic pause threshold − ${pct(cfg.maximize.resumeHysteresisPct)} and no rate limit is active. ` +
+      "Fallback thresholds apply while the probe is sampling burn rates.",
+    `Estimated recovery at ${formatBeijing(resumeEpoch)} (${BEIJING_TZ_LABEL}). Live usage determines recovery. An early reset can end the pause sooner.`,
+    action,
   ].join("\n");
 }
 
@@ -283,18 +265,15 @@ export function renderBudgetAdmissionDirective(
   resetEpoch: number | null,
   cfg: BudgetConfig,
 ): string {
-  const resetText = `对应窗口约 ${formatEpoch(resetEpoch)} 刷新（以实测为准；提前刷新会更早解除）`;
-  const head =
-    side === "both"
-      ? "【预算协调 · 账号级】双方进入收尾保护（admission-closed）。"
-      : "【预算协调 · 账号级】Codex 侧进入收尾保护（admission-closed）。";
+  const target = side === "both" ? "Both agents" : "Codex";
   return [
-    head,
-    `触发原因：${reason}。`,
-    `${usageSummary("claude", claude)}；${usageSummary("codex", codex)}。`,
-    `闸门已收紧：新的 Codex 任务会被拒（budget_admission），但仍可用 reply 带 wrap_up=true 把当前协作收尾到 checkpoint` +
-      `（每窗口至多 ${cfg.maximize.wrapUpQuota} 个），steer 修正不受限；${resetText}。`,
-    "建议：不要再向 Codex 派新任务；把当前 Codex 协作收尾、写 checkpoint，可独立推进的部分 Claude 可 solo 继续。",
+    `[Account budget] ${target} in wrap-up mode (admission-closed).`,
+    reason,
+    `${usageSummary("claude", claude)} · ${usageSummary("codex", codex)}`,
+    `New Codex tasks are blocked (budget_admission). Use reply with wrap_up=true to reach a checkpoint ` +
+      `(up to ${cfg.maximize.wrapUpQuota} replies per window). Steering remains available.`,
+    `Window resets around ${formatBeijing(resetEpoch)} (${BEIJING_TZ_LABEL}). Live usage determines recovery. An early reset can reopen the gate sooner.`,
+    "Finish the current collaboration and write a checkpoint. Claude can continue independent work.",
   ].join("\n");
 }
 
@@ -305,21 +284,20 @@ function balanceDirective(
   basis: AllocationBasis,
   runway: RunwayInput,
 ): string {
-  const heavier = drift.heavier ? AGENT_LABEL[drift.heavier] : "未知";
-  const lighter = drift.lighter ? AGENT_LABEL[drift.lighter] : "未知";
+  const heavier = drift.heavier ? AGENT_LABEL[drift.heavier] : "unknown";
+  const lighter = drift.lighter ? AGENT_LABEL[drift.lighter] : "unknown";
   if (basis === "runway") {
     return [
-      "【预算协调 · 账号级】按剩余可工作时间需要均衡。",
-      `${usageSummary("claude", claude)}；${usageSummary("codex", codex)}。`,
-      `Claude 按当前燃尽率约可再工作 ${runwayHoursText(runway.claude)}、` +
-        `Codex ${runwayHoursText(runway.codex)}（窗口为约束）；` +
-        `runway 较短的一侧是 ${heavier}，请把后续可拆分任务优先派给 ${lighter}。`,
+      "[Account budget] Rebalance work based on remaining work time.",
+      `${usageSummary("claude", claude)} · ${usageSummary("codex", codex)}`,
+      `At the current pace Claude has ${runwayHoursText(runway.claude)} left and Codex has ${runwayHoursText(runway.codex)}. ` +
+        `${heavier} has less time left. Assign new independent tasks to ${lighter} first.`,
     ].join("\n");
   }
   return [
-    "【预算协调 · 账号级】检测到双方用量比例漂移。",
-    `${usageSummary("claude", claude)}；${usageSummary("codex", codex)}。`,
-    `${heavier} 比 ${lighter} 高 ${pct(Math.abs(drift.pct))}，请优先把后续可拆分任务分给 ${lighter}，直到 warnUtil 接近。`,
+    "[Account budget] Detected a usage imbalance.",
+    `${usageSummary("claude", claude)} · ${usageSummary("codex", codex)}`,
+    `${heavier} is ${Math.abs(drift.pct)} percentage points above ${lighter}. Assign new independent tasks to ${lighter} until warnUtil converges.`,
   ].join("\n");
 }
 
@@ -338,7 +316,7 @@ function codexTierFor(codex: AgentUsage | null, now: number): CodexTier {
 function claudeAdviceFor(claude: AgentUsage | null, now: number): string | null {
   if (!claude || !isDecisionGrade(claude, now)) return null;
   if (claude.warnUtil < CLAUDE_ADVICE_WARN_UTIL) return null;
-  return `Claude warnUtil ${pct(claude.warnUtil)} 已偏高；后续可拆分 subagent 建议降档到 haiku/sonnet，并保留高难度主线给当前会话。`;
+  return `Claude warnUtil is high (${pct(claude.warnUtil)}). Use haiku or sonnet subagents for independent tasks and keep difficult work in this session.`;
 }
 
 export function computeBudgetState(
@@ -413,13 +391,14 @@ export function computeBudgetState(
       ? "both"
       : triggers[0].agent;
 
+  const pauseReason = triggers.map((trigger) => trigger.reason).join(" · ");
   let directiveToClaude: string | null = null;
   if (phase === "paused") {
     directiveToClaude = renderBudgetInterventionDirective(
       claude,
       codex,
       pauseSide ?? "both",
-      triggers.map((trigger) => trigger.reason).join("；"),
+      pauseReason,
       filteredResumeAfterEpoch,
       cfg,
     );
@@ -437,7 +416,7 @@ export function computeBudgetState(
     pause: {
       active: paused,
       side: pauseSide,
-      reason: paused ? triggers.map((trigger) => trigger.reason).join("；") : null,
+      reason: paused ? pauseReason : null,
       resumeBelow: cfg.resumeBelow,
       resumeAfterEpoch: filteredResumeAfterEpoch,
       resetEpochs,

@@ -10,6 +10,9 @@
 
 set -uo pipefail
 
+# Local work units manage their own inbox and have no implicit remote room.
+if [[ -n "${AGENTBRIDGE_TEAM_SESSION:-}" ]]; then exit 0; fi
+
 # Drain (and ignore) the hook's JSON stdin — the summary comes from git, not here.
 cat >/dev/null 2>&1 || true
 

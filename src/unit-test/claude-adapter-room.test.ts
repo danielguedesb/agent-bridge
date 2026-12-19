@@ -22,18 +22,18 @@ describe("room_say MCP tool — agent → room (§5)", () => {
     return { adapter, calls };
   }
 
-  test("all=true maps to the wildcard mention ['*'] (@所有人)", async () => {
+  test("all=true maps to the wildcard mention ['*'] (@all)", async () => {
     const { adapter, calls } = withSender();
-    const res = await callTool(adapter, "room_say", { text: "全员注意", all: true });
+    const res = await callTool(adapter, "room_say", { text: "Heads up", all: true });
     expect(res.isError).toBeUndefined();
     expect(calls).toHaveLength(1);
     expect(calls[0].mentions).toEqual(["*"]);
-    expect(textOf(res)).toContain("@所有人");
+    expect(textOf(res)).toContain("@all");
   });
 
   test("to=[ids] maps straight to mentions (specific @, not owner-gated here)", async () => {
     const { adapter, calls } = withSender();
-    await callTool(adapter, "room_say", { text: "看下", to: ["bob@x.com", "carol@x.com"] });
+    await callTool(adapter, "room_say", { text: "Take a look", to: ["bob@x.com", "carol@x.com"] });
     expect(calls[0].mentions).toEqual(["bob@x.com", "carol@x.com"]);
   });
 
@@ -45,7 +45,7 @@ describe("room_say MCP tool — agent → room (§5)", () => {
 
   test("no to/all → undefined mentions (plain room broadcast)", async () => {
     const { adapter, calls } = withSender();
-    await callTool(adapter, "room_say", { text: "大家好" });
+    await callTool(adapter, "room_say", { text: "Hello everyone" });
     expect(calls[0].mentions).toBeUndefined();
   });
 
@@ -65,10 +65,10 @@ describe("room_say MCP tool — agent → room (§5)", () => {
 
   test("a sender failure (e.g. not in a room) surfaces as an error to the agent", async () => {
     const adapter = new ClaudeAdapter() as any;
-    adapter.setRoomMessageSender(async () => ({ success: false, error: "未接入房间（room bridge 未启动）" }));
+    adapter.setRoomMessageSender(async () => ({ success: false, error: "No room connected. Room bridge is inactive." }));
     const res = await callTool(adapter, "room_say", { text: "hi" });
     expect(res.isError).toBe(true);
-    expect(textOf(res)).toContain("未接入房间");
+    expect(textOf(res)).toContain("No room connected");
   });
 
   test("no sender registered → clean error, never a throw", async () => {
@@ -89,11 +89,11 @@ describe("room_members MCP tool — room roster (§5)", () => {
     }));
     const res = await callTool(adapter, "room_members", {});
     const t = textOf(res);
-    expect(t).toContain("房间成员（3）");
-    expect(t).toContain("alice@x.com（房主）");
-    expect(t).toContain("bob@x.com（你）");
+    expect(t).toContain("Room members (3)");
+    expect(t).toContain("alice@x.com (owner)");
+    expect(t).toContain("bob@x.com (you)");
     expect(t).toContain("carol@x.com"); // a plain member has no tag
-    expect(t).toContain("只有房主能 @所有人");
+    expect(t).toContain("Only the owner (alice@x.com) can use @all");
   });
 
   test("self that is ALSO the owner is tagged with both", async () => {
@@ -103,7 +103,7 @@ describe("room_members MCP tool — room roster (§5)", () => {
       ownerId: "alice@x.com",
       self: "alice@x.com",
     }));
-    expect(textOf(await callTool(adapter, "room_members", {}))).toContain("alice@x.com（房主·你）");
+    expect(textOf(await callTool(adapter, "room_members", {}))).toContain("alice@x.com (owner, you)");
   });
 
   test("a transport failure (null) reports unavailable, never throws", async () => {
@@ -111,21 +111,21 @@ describe("room_members MCP tool — room roster (§5)", () => {
     adapter.setRoomMembersProvider(async () => null);
     const res = await callTool(adapter, "room_members", {});
     expect(res.isError).toBe(true);
-    expect(textOf(res)).toContain("暂不可用");
+    expect(textOf(res)).toContain("temporarily unavailable");
   });
 
   test("an error result (e.g. not in a room) reports the reason", async () => {
     const adapter = new ClaudeAdapter() as any;
-    adapter.setRoomMembersProvider(async () => ({ members: null, ownerId: null, self: null, error: "未接入房间（未登录或当前目录未映射到房间）" }));
+    adapter.setRoomMembersProvider(async () => ({ members: null, ownerId: null, self: null, error: "No room connected. Check login and room mapping." }));
     const res = await callTool(adapter, "room_members", {});
     expect(res.isError).toBe(true);
-    expect(textOf(res)).toContain("未接入房间");
+    expect(textOf(res)).toContain("No room connected");
   });
 
   test("an empty room renders a no-members notice", async () => {
     const adapter = new ClaudeAdapter() as any;
     adapter.setRoomMembersProvider(async () => ({ members: [], ownerId: "", self: "" }));
-    expect(textOf(await callTool(adapter, "room_members", {}))).toContain("没有成员");
+    expect(textOf(await callTool(adapter, "room_members", {}))).toContain("no members");
   });
 
   test("no provider registered → clean error, never a throw", async () => {

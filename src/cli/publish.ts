@@ -221,22 +221,22 @@ export async function publishCompletion(opts: PublishOptions = {}): Promise<Publ
 }
 
 const STATUS_MESSAGE: Record<PublishStatus, string> = {
-  published: "已广播完成事件",
-  "skipped-empty": "无摘要可广播（跳过）",
-  "skipped-no-login": "未登录，跳过（abg auth login 后生效）",
-  "skipped-no-room": "当前目录未关联协作房间，跳过（abg join / abg room create）",
-  "skipped-throttled": "在去重窗口内，跳过",
-  "skipped-offline": "broker 不可达，跳过",
+  published: "Published completion event",
+  "skipped-empty": "Skipped empty summary",
+  "skipped-no-login": "Skipped. Run abg auth login first.",
+  "skipped-no-room": "Skipped. Link this directory with abg join or abg room create.",
+  "skipped-throttled": "Skipped duplicate within the deduplication window",
+  "skipped-offline": "Skipped. Broker unreachable.",
 };
 
 /** Dispatch `abg publish` / `abg announce`. Always exits 0 — a completion notice must never fail the caller. */
 export async function runPublish(argv: string[]): Promise<void> {
   try {
     const result = await publishCompletion({ argv });
-    const suffix = result.roomId ? `（房间 ${result.roomId}）` : "";
+    const suffix = result.roomId ? ` (room ${result.roomId})` : "";
     console.log(`${STATUS_MESSAGE[result.status]}${result.status === "published" ? suffix : ""}`);
   } catch (e) {
     // Fail open: never let a publish error break the agent's turn / hook.
-    console.error(`[publish] 跳过：${String(e)}`);
+    console.error(`[publish] Skipped — ${String(e)}`);
   }
 }

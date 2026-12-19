@@ -116,7 +116,7 @@ describe("installToken (edge: abg auth login --token)", () => {
   it("rejects an empty token (would silently disable auth)", async () => {
     dir = mkdtempSync(join(tmpdir(), "agentbridge-install-"));
     const dbPath = join(dir, "collab.db");
-    await expect(installToken({ token: "   ", dbPath })).rejects.toThrow(/令牌为空/);
+    await expect(installToken({ token: "   ", dbPath })).rejects.toThrow(/Token cannot be empty/);
     expect(existsSync(join(dir, "auth-token"))).toBe(false);
   });
 });

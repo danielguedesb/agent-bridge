@@ -66,15 +66,15 @@ describe("computeBudgetState", () => {
     expect(state.phase).toBe("paused");
     expect(state.pause).toMatchObject({ active: true, side: "claude", resumeBelow: 30 });
     expect(state.pause.resetEpochs.claude).toBe(NOW + 1800);
-    expect(state.directiveToClaude).toContain("立即交接");
-    expect(state.directiveToClaude).toContain("剩余任务清单");
-    expect(state.directiveToClaude).toContain("上下文");
-    expect(state.directiveToClaude).toContain("验收标准");
-    expect(state.directiveToClaude).toContain("单 turn");
+    expect(state.directiveToClaude).toContain("Hand off immediately");
+    expect(state.directiveToClaude).toContain("remaining tasks");
+    expect(state.directiveToClaude).toContain("context");
+    expect(state.directiveToClaude).toContain("acceptance criteria");
+    expect(state.directiveToClaude).toContain("one turn");
     expect(state.directiveToClaude).toContain("checkpoint");
-    expect(state.directiveToClaude).toContain("不要期待 Claude 回复");
-    expect(state.directiveToClaude).not.toContain("进入联合暂停");
-    expect(state.directiveToClaude).toContain("账号级");
+    expect(state.directiveToClaude).toContain("expect no reply from Claude");
+    expect(state.directiveToClaude).not.toContain("Joint pause");
+    expect(state.directiveToClaude).toContain("Account budget");
   });
 
   test("renders Codex-side pause directive when only Codex reaches pauseAt", () => {
@@ -88,11 +88,11 @@ describe("computeBudgetState", () => {
     expect(state.phase).toBe("paused");
     expect(state.pause).toMatchObject({ active: true, side: "codex" });
     expect(state.directiveToClaude).toContain("Codex");
-    expect(state.directiveToClaude).toContain("暂停委派");
-    expect(state.directiveToClaude).toContain("solo");
-    expect(state.directiveToClaude).toContain("分工断点");
-    expect(state.directiveToClaude).toContain("以实测为准");
-    expect(state.directiveToClaude).toContain("提前刷新会更早解除");
+    expect(state.directiveToClaude).toContain("Pause delegation");
+    expect(state.directiveToClaude).toContain("independent work");
+    expect(state.directiveToClaude).toContain("where delegation stopped");
+    expect(state.directiveToClaude).toContain("Live usage determines recovery");
+    expect(state.directiveToClaude).toContain("An early reset can end the pause sooner");
   });
 
   test("does not pause when warnUtil is high but every window util is below pauseAt", () => {
@@ -163,8 +163,8 @@ describe("computeBudgetState", () => {
     expect(state.pause.resumeAfterEpoch).toBe(NOW + 600);
     const codexResume = formatBeijing(NOW + 600);
     const claudeReset = formatBeijing(NOW + 7200);
-    expect(state.directiveToClaude).toContain(`预计恢复时间（以实测为准；提前刷新会更早解除）：${codexResume}`);
-    expect(state.directiveToClaude).not.toContain(`预计恢复时间（以实测为准；提前刷新会更早解除）：${claudeReset}`);
+    expect(state.directiveToClaude).toContain(`Estimated recovery at ${codexResume}`);
+    expect(state.directiveToClaude).not.toContain(`Estimated recovery at ${claudeReset}`);
   });
 
   test("balances toward the lighter side using warnUtil drift", () => {
@@ -223,7 +223,7 @@ describe("computeBudgetState", () => {
 
     expect(state.phase).toBe("balance");
     expect(state.drift).toEqual({ pct: -20, heavier: "codex", lighter: "claude" });
-    expect(state.directiveToClaude).toContain("分给 Claude");
+    expect(state.directiveToClaude).toContain("Assign new independent tasks to Claude");
   });
 
   test("v3 P4: parallel phase is retired — high remaining + near reset stays normal", () => {
@@ -255,8 +255,8 @@ describe("computeBudgetState", () => {
     expect(state.parallel.recommended).toBe(false);
     expect(state.directiveToClaude).toContain("Codex");
     // No runway passed → warnUtil basis text, never the retired parallel addendum.
-    expect(state.directiveToClaude).toContain("用量比例漂移");
-    expect(state.directiveToClaude).not.toContain("并行");
+    expect(state.directiveToClaude).toContain("usage imbalance");
+    expect(state.directiveToClaude).not.toContain("parallel");
   });
 
   test("keeps phase normal when one side is unknown and known side is healthy", () => {

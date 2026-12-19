@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MARKER_ID } from "./collaboration-content";
+import { upsertMarkedSection } from "./marker-section";
+import { AGENTS_MD_SECTION, MARKER_ID } from "./collaboration-content";
 
 export interface AgentsContractCheck {
   /** Whether the AgentBridge contract block in AGENTS.md is present and current. */
@@ -14,9 +15,7 @@ export interface AgentsContractCheck {
 /**
  * Read-only check of the AgentBridge contract in AGENTS.md.
  *
- * NEVER writes and NEVER throws/exits. AGENTS.md is managed exclusively by
- * `abg init`; `abg codex` startup must not create, rewrite, or block on it.
- * The caller may use the result to print a single nudge suggesting `abg init`.
+ * Classic Codex startup must not create, rewrite, or block on project files.
  */
 export function checkAgentsMdContract(cwd: string): AgentsContractCheck {
   const path = join(cwd, "AGENTS.md");
@@ -31,7 +30,7 @@ export function checkAgentsMdContract(cwd: string): AgentsContractCheck {
       return {
         fresh: false,
         exists,
-        message: "AGENTS.md could not be read; re-run `abg init` to refresh the AgentBridge contract.",
+        message: "Cannot read AGENTS.md. Check permissions and run `abg init --instructions`.",
       };
     }
   }
@@ -45,18 +44,16 @@ export function checkAgentsMdContract(cwd: string): AgentsContractCheck {
     fresh: false,
     exists,
     message: exists
-      ? "AGENTS.md is missing the current AgentBridge contract; re-run `abg init` to refresh it."
-      : "AGENTS.md not found; re-run `abg init` to write the AgentBridge contract.",
+      ? "Run `abg init --instructions` to refresh the AgentBridge section in AGENTS.md."
+      : "AGENTS.md is missing. Run `abg init --instructions` to add team guidance.",
   };
 }
 
 export function isFreshAgentsMdContract(content: string): boolean {
-  if (!content.includes(`<!-- ${MARKER_ID}:start -->`)) return false;
-  return (
-    content.includes("transparent proxy") &&
-    content.includes("Do not") &&
-    content.includes("sendToClaude") &&
-    content.includes("Git operations") &&
-    content.includes("Implementer, Executor, Verifier")
-  );
+  try {
+    return upsertMarkedSection(content, MARKER_ID, AGENTS_MD_SECTION) === content;
+  } catch {
+    // Malformed markers should prompt a repair without blocking startup.
+    return false;
+  }
 }

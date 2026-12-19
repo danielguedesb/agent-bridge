@@ -5,7 +5,7 @@ import { InMemoryStore } from "../backbone/store/memory-store";
 /** Seed a store with one room (alice+bob members) and a whiteboard. */
 async function seed(): Promise<InMemoryStore> {
   const store = new InMemoryStore();
-  await store.createRoom("checkout", "结账重构", "alice@x.com");
+  await store.createRoom("checkout", "Checkout refactor", "alice@x.com");
   await store.addMember("checkout", "alice@x.com");
   await store.addMember("checkout", "bob@x.com");
   await store.saveWhiteboard("checkout", {
@@ -43,7 +43,7 @@ describe("broker web dashboard (loopback admin console)", () => {
       rooms: Array<{ roomId: string; name: string; createdBy: string; members: string[]; whiteboard: { contractsReady: unknown[] } | null }>;
     };
     expect(body.rooms).toHaveLength(1);
-    expect(body.rooms[0]).toMatchObject({ roomId: "checkout", name: "结账重构", createdBy: "alice@x.com" });
+    expect(body.rooms[0]).toMatchObject({ roomId: "checkout", name: "Checkout refactor", createdBy: "alice@x.com" });
     expect(body.rooms[0]!.members.sort()).toEqual(["alice@x.com", "bob@x.com"]);
     expect(body.rooms[0]!.whiteboard!.contractsReady).toHaveLength(1);
   });
@@ -53,7 +53,9 @@ describe("broker web dashboard (loopback admin console)", () => {
     const res = await fetch(handle.url);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
-    expect(await res.text()).toContain("房间面板");
+    const html = await res.text();
+    expect(html).toContain('<html lang="en">');
+    expect(html).toContain("Room dashboard");
   });
 
   test("POST /api/rooms creates a room owned by the logged-in identity", async () => {
@@ -62,11 +64,11 @@ describe("broker web dashboard (loopback admin console)", () => {
     const res = await fetch(`${handle.url}/api/rooms`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "新需求" }),
+      body: JSON.stringify({ name: "café" }),
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ roomId: "新需求", created: true });
-    expect(await store.getMembers("新需求")).toEqual(["alice@x.com"]); // creator auto-joined
+    expect(await res.json()).toMatchObject({ roomId: "café", created: true });
+    expect(await store.getMembers("café")).toEqual(["alice@x.com"]); // creator auto-joined
   });
 
   test("POST /api/rooms logs the new room id + join command to the broker terminal", async () => {
@@ -75,9 +77,9 @@ describe("broker web dashboard (loopback admin console)", () => {
     await fetch(`${handle.url}/api/rooms`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "新需求" }),
+      body: JSON.stringify({ name: "café" }),
     });
-    expect(logs.some((l) => l.includes("已创建房间 新需求") && l.includes("abg join 新需求"))).toBe(true);
+    expect(logs.some((l) => l.includes("Created room café") && l.includes("abg join café"))).toBe(true);
   });
 
   test("POST /api/rooms strips control chars from the name before logging (no terminal injection, CWE-117)", async () => {
@@ -88,7 +90,7 @@ describe("broker web dashboard (loopback admin console)", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "danger\u001b[2J\r\nFAKE" }), // ANSI clear-screen + CRLF forged-line attempt
     });
-    const line = logs.find((l) => l.includes("已创建房间"));
+    const line = logs.find((l) => l.includes("Created room"));
     expect(line).toBeDefined();
     expect(line).not.toContain("\u001b"); // ESC stripped → no ANSI escape reaches the operator's terminal
     expect(line).not.toContain("\n"); // newline stripped → can't forge a separate log line

@@ -339,7 +339,7 @@ describe("BudgetCoordinator", () => {
 
     expect(emitted).toHaveLength(1);
     expect(emitted[0].id).toStartWith("system_budget_balance");
-    expect(emitted[0].content).toContain("用量比例漂移");
+    expect(emitted[0].content).toContain("usage imbalance");
   });
 
   test("holds balance directive across a non-decision-grade blip (observed live: phantom 0% record flipped the heavier side)", async () => {
@@ -533,9 +533,9 @@ describe("BudgetCoordinator", () => {
     expect(pauseChanges).toEqual([true, false]);
     expect(emitted.map((event) => event.id.split("_").slice(0, 3).join("_"))).toContain("system_budget_pause");
     const resume = emitted.find((event) => event.id.startsWith("system_budget_resume"));
-    expect(resume?.content).toContain("Codex 侧预算闸门解除");
+    expect(resume?.content).toContain("Codex budget gate reopened");
     expect(resume?.content).toContain("reply");
-    expect(resume?.content).toContain("唤醒 Codex");
+    expect(resume?.content).toContain("wake Codex");
     expect(coordinator.getSnapshot()).toMatchObject({ paused: false, gateClosed: false, pauseSide: null });
   });
 
@@ -554,8 +554,8 @@ describe("BudgetCoordinator", () => {
     coordinator.stop();
 
     const resume = emitted.find((event) => event.id.startsWith("system_budget_resume"));
-    expect(resume?.content).toContain("动态暂停线");
-    expect(resume?.content).not.toContain("低于 30%");
+    expect(resume?.content).toContain("dynamic pause threshold");
+    expect(resume?.content).not.toContain("below 30%");
   });
 
   test("maximize CONFIDENT path: coordinator enter→exit on the dynamic line", async () => {
@@ -591,9 +591,9 @@ describe("BudgetCoordinator", () => {
 
     expect(pauseChanges).toEqual([true, false]);
     const pause = emitted.find((e) => e.id.startsWith("system_budget_pause"));
-    expect(pause?.content).toContain("动态暂停线"); // confident path → dynamic-line reason
+    expect(pause?.content).toContain("dynamic pause threshold"); // confident path → dynamic-line reason
     const resume = emitted.find((e) => e.id.startsWith("system_budget_resume"));
-    expect(resume?.content).toContain("动态暂停线");
+    expect(resume?.content).toContain("dynamic pause threshold");
   });
 
   test("Claude-side handoff keeps intervention visible but leaves the gate open", async () => {
@@ -610,7 +610,7 @@ describe("BudgetCoordinator", () => {
     expect(coordinator.getSnapshot()).toMatchObject({ paused: true, gateClosed: false, pauseSide: "claude" });
     expect(emitted).toHaveLength(1);
     expect(emitted[0].id).toStartWith("system_budget_handoff");
-    expect(emitted[0].content).toContain("立即交接");
+    expect(emitted[0].content).toContain("Hand off immediately");
     expect(pauseChanges).toEqual([true]);
   });
 
@@ -630,7 +630,7 @@ describe("BudgetCoordinator", () => {
     expect(coordinator.isGateClosed()).toBe(true);
     expect(coordinator.getSnapshot()).toMatchObject({ paused: true, gateClosed: true, pauseSide: "both" });
     expect(emitted[0].id).toStartWith("system_budget_pause");
-    expect(emitted[0].content).toContain("联合暂停");
+    expect(emitted[0].content).toContain("Joint pause");
   });
 
   test("re-emits a pause after coordinator reconstruction", async () => {
@@ -1424,7 +1424,7 @@ describe("admission directive emission — v3 P3 (M3b, turnPhase-aware)", () => 
     expect(coordinator.gateState()).toBe("admission-closed");
     const ads = admissionEmits(emitted);
     expect(ads).toHaveLength(1);
-    expect(ads[0]!.content).toContain("收尾保护");
+    expect(ads[0]!.content).toContain("wrap-up mode");
     expect(ads[0]!.content).toContain("budget_admission");
     expect(ads[0]!.content).toContain("wrap_up");
   });
@@ -1646,7 +1646,7 @@ describe("admission directive emission — v3 P3 (M3b, turnPhase-aware)", () => 
 
   test("admission directive reset shows the CODEX window even for side=both (R2-3)", async () => {
     // Both sides admission-closed; Claude's 5h window resets LATER than Codex's. The
-    // directive's "对应窗口约 X 刷新" line must show CODEX's reset (the codex-scoped gate
+    // directive's "Window resets around X" line must show CODEX's reset (the codex-scoped gate
     // the daemon actually keys on), not max(claude,codex) — else Claude waits too long.
     const claude = usage({ gateUtil: 86, warnUtil: 86, fiveHour: { util: 86, resetEpoch: NOW + 20_000 } });
     const codex = usage({ gateUtil: 86, warnUtil: 86, fiveHour: { util: 86, resetEpoch: NOW + 3_600 } });
@@ -1655,8 +1655,8 @@ describe("admission directive emission — v3 P3 (M3b, turnPhase-aware)", () => 
     expect(coordinator.gateState()).toBe("admission-closed");
     const ad = emitted.find((e) => e.id.startsWith("system_budget_admission"));
     expect(ad).toBeDefined();
-    expect(ad!.content).toContain(`对应窗口约 ${formatBeijing(NOW + 3_600)} 刷新`); // codex window
-    expect(ad!.content).not.toContain(`对应窗口约 ${formatBeijing(NOW + 20_000)} 刷新`); // not claude's later window
+    expect(ad!.content).toContain(`Window resets around ${formatBeijing(NOW + 3_600)}`); // codex window
+    expect(ad!.content).not.toContain(`Window resets around ${formatBeijing(NOW + 20_000)}`); // not claude's later window
   });
 });
 

@@ -371,7 +371,7 @@ describe("evaluateBudgetStrategyGuard (v3.2 maximize-only)", () => {
     expect(check.status).toBe("warn");
     expect(check.detail).toContain("92");
     expect(check.detail).toContain("98");
-    expect(check.hint).toContain("外层 quota-guard 硬线");
+    expect(check.hint).toContain("external quota-guard limit");
   });
 
   test("guard hardline at/above targetUtil → ok", () => {

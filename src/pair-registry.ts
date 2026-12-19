@@ -16,6 +16,7 @@ import { createServer } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname, userInfo } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
+import { TeamStore } from "./team/store";
 import { atomicWriteJson } from "./atomic-json";
 import { isAgentBridgeDaemon, pidLooksAlive } from "./process-lifecycle";
 
@@ -72,12 +73,15 @@ export interface PairPorts {
 }
 
 export interface PairEntry {
+  /** Stable storage and process identity, even after a room rename. */
   pairId: string;
+  /** Lookup key for the current project and name when different from the original registration. */
+  scopedId?: string;
   slot: number;
   cwd: string;
   /**
    * Friendly, cwd-scoped name the user typed (or {@link DEFAULT_PAIR_NAME} when
-   * none was given). Display-only — the `pairId` remains the canonical key.
+   * none was given). The registry owns the current name.
    * Optional so registries written before this field shipped still read cleanly.
    */
   name?: string;
@@ -242,6 +246,20 @@ export function derivePairId(cwd: string, name: string): string {
   return `${slug}-${hash}`;
 }
 
+/** Match only the current name. A renamed room never owns its old name. */
+export function scopedPair(pairs: PairEntry[], scopedId: string) {
+  const key = scopedId.toLowerCase();
+  return pairs.find(p => (p.scopedId ?? p.pairId).toLowerCase() === key);
+}
+
+/** A reused name needs fresh storage while the original room is still using its directory. */
+export function availablePairId(pairs: PairEntry[], scopedId: string) {
+  const used = new Set(pairs.map(p => p.pairId.toLowerCase()));
+  let id = scopedId;
+  for (let n = 2; used.has(id.toLowerCase()); n++) id = scopedId + "-" + n;
+  return id;
+}
+
 /**
  * Smallest non-negative slot not present in the entry set.
  * Uses the SET of used slots (not entry count) so a freed middle slot is reused.
@@ -291,16 +309,20 @@ export function readRegistry(base: string): RegistryFile {
   const entries = (parsed as RegistryFile).pairs;
   const seenSlots = new Set<number>();
   const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
   for (const e of entries) {
     // Charset-validate the stored pairId too: a tampered registry with
     // `"pairId": "../.."` flows straight into join(base,"pairs",pairId) in kill/pairs.
     const idValid =
       e && typeof e.pairId === "string" && e.pairId !== "." && e.pairId !== ".." && PAIR_ID_REGEX.test(e.pairId);
-    if (!idValid || !Number.isInteger(e.slot) || e.slot < 0) {
+    const scopedValid = e?.scopedId === undefined || (typeof e.scopedId === "string" && PAIR_ID_REGEX.test(e.scopedId)
+      && typeof e.name === "string" && PAIR_ID_REGEX.test(e.name));
+    if (!idValid || !scopedValid || !Number.isInteger(e.slot) || e.slot < 0) {
       throw new PairError("PAIR_REGISTRY_CORRUPT", `Registry has a malformed entry at ${path}`, { path, entry: e });
     }
     const lower = e.pairId.toLowerCase();
-    if (seenSlots.has(e.slot) || seenIds.has(lower)) {
+    const key = (e.scopedId ?? e.pairId).toLowerCase();
+    if (seenSlots.has(e.slot) || seenIds.has(lower) || seenKeys.has(key)) {
       throw new PairError("PAIR_REGISTRY_CORRUPT", `Registry has duplicate slot/pairId at ${path}`, {
         path,
         pairId: e.pairId,
@@ -309,6 +331,7 @@ export function readRegistry(base: string): RegistryFile {
     }
     seenSlots.add(e.slot);
     seenIds.add(lower);
+    seenKeys.add(key);
   }
   return parsed as RegistryFile;
 }
@@ -489,7 +512,11 @@ function attemptReclaim(lockFile: string): void {
  */
 export async function withRegistryLock<T>(base: string, fn: () => Promise<T> | T): Promise<T> {
   mkdirSync(pairsDir(base), { recursive: true });
-  const lockFile = lockFilePath(base);
+  return withLocalLock(lockFilePath(base), fn);
+}
+
+/** Serialize changes to one existing local state directory. */
+export async function withLocalLock<T>(lockFile: string, fn: () => Promise<T> | T): Promise<T> {
   const deadline = Date.now() + LOCK_DEADLINE_MS;
   const myNonce = randomUUID();
   const ownerJson = JSON.stringify({
@@ -661,9 +688,8 @@ export async function resolvePair(base: string, opts: ResolvePairOptions): Promi
   // name in two directories is two distinct pairs (see derivePairId).
   const hasFlag = opts.pairFlag != null;
   const name = hasFlag ? validatePairId(opts.pairFlag as string) : DEFAULT_PAIR_NAME;
-  const pairId = derivePairId(opts.cwd, name);
+  const scopedId = derivePairId(opts.cwd, name);
   const source: PairEntry["source"] = hasFlag ? "flag" : "cwd";
-  const lower = pairId.toLowerCase();
   // Raw match key: the flag verbatim (validated/trimmed into `name`), in case it is
   // ALREADY a full pairId copied from `abg pairs` (reused only for the SAME cwd; a
   // cross-cwd raw match is rejected below).
@@ -674,7 +700,7 @@ export async function resolvePair(base: string, opts: ResolvePairOptions): Promi
     // 1) Scoped (name + cwd) match first: a friendly name in THIS directory always
     //    wins, so normal `--pair main` is unaffected and a foreign raw pairId can
     //    never steal a legitimate current-cwd name.
-    const scoped = reg.pairs.find((p) => p.pairId.toLowerCase() === lower);
+    const scoped = scopedPair(reg.pairs, scopedId);
     if (scoped) return { slot: scoped.slot, entry: scoped, isNew: false, matchedRaw: false };
     // 2) Raw pairId fallback: the flag itself IS an already-registered pairId.
     //    Mirrors findPairForFlag() so a launch (`abg --pair <id> codex`) agrees with
@@ -713,8 +739,10 @@ export async function resolvePair(base: string, opts: ResolvePairOptions): Promi
     // Validate the slot's ports BEFORE persisting, so slot exhaustion throws
     // without leaving an invalid (out-of-range) entry in the registry.
     portsForSlot(newSlot);
+    const pairId = availablePairId(reg.pairs, scopedId);
     const newEntry: PairEntry = {
       pairId,
+      ...(pairId !== scopedId ? { scopedId } : {}),
       slot: newSlot,
       cwd: opts.cwd,
       name,
@@ -739,6 +767,7 @@ export async function resolvePair(base: string, opts: ResolvePairOptions): Promi
   }
 
   const { slot, entry, isNew, matchedRaw } = allocation;
+  const { pairId } = entry;
 
   const ports = portsForSlot(slot);
 
@@ -947,7 +976,13 @@ export function pairDirDaemonAlive(base: string, pairId: string): boolean {
   } catch {
     // no/unparseable status.json
   }
-  return pids.some((pid) => pidLooksAlive(pid));
+  if (pids.some((pid) => pidLooksAlive(pid))) return true;
+  try {
+    const store = TeamStore.existing(dir);
+    try { return !!store?.status().units.length; }
+    finally { store?.close(); }
+  } catch { return true; } // Never prune a room whose liveness is unknown.
+
 }
 
 /**

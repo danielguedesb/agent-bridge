@@ -1,3 +1,4 @@
+import { AGENT_LABEL, pct, usageLine } from "./format-usage";
 import { homedir } from "node:os";
 import {
   computeBudgetState,
@@ -111,20 +112,6 @@ export interface BudgetCoordinatorOptions {
    * immediately — the backward-compatible default.
    */
   hasRecentActivity?: (windowSec: number) => boolean;
-}
-
-const AGENT_LABEL: Record<AgentName, string> = {
-  claude: "Claude",
-  codex: "Codex",
-};
-
-function pct(value: number): string {
-  return `${Math.round(value * 10) / 10}%`;
-}
-
-function usageLine(agent: AgentName, usage: AgentUsage | null): string {
-  if (!usage) return `${AGENT_LABEL[agent]} 未知`;
-  return `${AGENT_LABEL[agent]} gate=${pct(usage.gateUtil)} warn=${pct(usage.warnUtil)}`;
 }
 
 function maxPollDelayMs(config: Pick<BudgetConfig, "pollSeconds">): number {
@@ -559,7 +546,7 @@ export class BudgetCoordinator {
         }
         // state.directiveToClaude is non-null whenever the reducer emits advise.
         if (effect.phase === "underutilized") {
-          // v3 P4: the accelerate/underutilization advice is account-level — gate
+          // v3 P4: the underutilization notice is account-level — gate
           // EMISSION behind the cross-pair disk cooldown so multiple daemons do
           // not collectively nag "split more parallel work" (R8). The in-memory
           // fingerprint already deduped within this coordinator; the cooldown is
@@ -570,7 +557,7 @@ export class BudgetCoordinator {
           // CHANGES; the first underutilized poll already advanced it, so a
           // denial here leaves the losing pair silent for this episode (the pair
           // that won the cooldown emits once). That is the design intent —
-          // underutilization is a one-shot "you could parallelize more" nudge,
+          // underutilization is a one-time notice,
           // not a repeating alarm — and is the collective-nagging suppression R8
           // asks for.
           if (!this.adviceCooldown.tryAcquire("underutilization", state.now)) return;
@@ -636,7 +623,7 @@ export class BudgetCoordinator {
       state.perAgent.claude,
       state.perAgent.codex,
       side,
-      this.admissionState.reason ?? "额度窗口收尾保护",
+      this.admissionState.reason ?? "Quota reserved for wrap-up",
       this.admissionResetEpoch(state),
       this.config,
     );
@@ -766,30 +753,23 @@ export class BudgetCoordinator {
       // fallback is defensive-only and never fires — observationally identical
       // to the old `this.pauseReason ?? "..."` (whose null default was also
       // never reached on this paused path).
-      reason || "预算接近耗尽",
+      reason || "Quota nearly exhausted",
       resumeEpoch,
       this.config,
     );
   }
 
   private recoveryDirective(state: BudgetState, side: AgentName): string {
-    // v3.2: recovery is per-window (dynamic line − hysteresis, or window reset),
-    // not at resumeBelow — the dynamic line is the sole strategy.
-    const recoveredText = `各窗口 util 已回落至动态暂停线 − ${pct(this.config.maximize.resumeHysteresisPct)} 以下或对应窗口已刷新`;
-    if (side === "claude") {
-      return [
-        "【预算协调 · 账号级】Claude 侧预算已恢复。",
-        `${usageLine("claude", state.perAgent.claude)}；${usageLine("codex", state.perAgent.codex)}。`,
-        `Claude ${recoveredText}，且没有有效 rate_limit。`,
-        "Claude 可恢复 orchestrator 角色；后续分配前请重新查询实时额度，不要依赖旧数字。",
-      ].join("\n");
-    }
-
     return [
-      "【预算协调 · 账号级】Codex 侧预算闸门解除。",
-      `${usageLine("claude", state.perAgent.claude)}；${usageLine("codex", state.perAgent.codex)}。`,
-      `闸门已放开：Codex ${recoveredText}，且没有有效 rate_limit。`,
-      "建议 Claude 用 reply 带上当前目标、checkpoint 和下一步，唤醒 Codex 接续执行。",
+      side === "claude"
+        ? "[Account budget] Claude quota restored."
+        : "[Account budget] Codex budget gate reopened.",
+      `${usageLine("claude", state.perAgent.claude)} · ${usageLine("codex", state.perAgent.codex)}`,
+      `Each ${AGENT_LABEL[side]} window has reset or dropped below the dynamic pause threshold − ${pct(this.config.maximize.resumeHysteresisPct)} ` +
+        "(or the fallback while sampling burn rates). No rate limit is active.",
+      side === "claude"
+        ? "Claude can resume its work. Check live quotas before assigning work."
+        : "Use reply with the current objective, checkpoint and next steps to wake Codex.",
     ].join("\n");
   }
 

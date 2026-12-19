@@ -74,6 +74,16 @@ describe("pairScopedCommand", () => {
     expect(pairScopedCommand("codex", "agentbridge")).toBe("agentbridge --pair main codex");
   });
 
+  test("a live process never suggests a command for a room's previous name", () => {
+    const pairId = "potato-deadbeef";
+    process.env.AGENTBRIDGE_PAIR_ID = pairId;
+    process.env.AGENTBRIDGE_PAIR_NAME = "potato";
+    writeRegistry(base, { version: 1, pairs: [
+      { pairId, name: "release", scopedId: "release-cafef00d", slot: 1, cwd: base, source: "flag", createdAt: new Date().toISOString() },
+    ] });
+    expect(pairScopedCommand("kill")).toBe("abg --pair release kill");
+  });
+
   test("--pair precedes the subcommand's own extra args", () => {
     process.env.AGENTBRIDGE_PAIR_ID = "review-1a2b3c4d";
     process.env.AGENTBRIDGE_PAIR_NAME = "review";

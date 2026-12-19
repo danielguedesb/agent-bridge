@@ -103,9 +103,9 @@ function safeForLog(s: string): string {
 
 /** Create a room owned by the logged-in identity, mirroring the CLI's closed-by-default rules (§11.2). */
 async function createRoom(store: Store, createdBy: string | null, body: unknown, log: (m: string) => void): Promise<Response> {
-  if (!createdBy) return json({ error: "未登录：请在 broker 机上先运行 abg auth login" }, 401);
+  if (!createdBy) return json({ error: "Run abg auth login on the broker first." }, 401);
   const name = typeof (body as { name?: unknown })?.name === "string" ? (body as { name: string }).name.trim() : "";
-  if (!name) return json({ error: "缺少房间名称" }, 400);
+  if (!name) return json({ error: "A room name is required." }, 400);
   let roomId: string;
   try {
     roomId = slugify(name);
@@ -117,10 +117,10 @@ async function createRoom(store: Store, createdBy: string | null, body: unknown,
   if (!existed) {
     await svc.createRoom(roomId, name, createdBy);
     await svc.join(roomId, createdBy); // creator of a NEW room is its first member
-    log(`已创建房间 ${roomId}（${safeForLog(name)}）by ${createdBy} — 加入：abg join ${roomId}`);
+    log(`Created room ${roomId} (${safeForLog(name)}) for ${createdBy} — abg join ${roomId}`);
   } else if (!(await svc.isMember(roomId, createdBy))) {
     // Closed-by-default: creating an EXISTING room must not self-grant membership.
-    return json({ error: `房间 ${roomId} 已存在且你（${createdBy}）不是成员；请让成员用 abg room add 加你` }, 409);
+    return json({ error: `Room ${roomId} already exists. Ask a member to run abg room add ${roomId} ${createdBy}.` }, 409);
   }
   return json({ roomId, created: !existed });
 }
@@ -135,7 +135,7 @@ export function startBrokerWeb(opts: BrokerWebOptions): BrokerWebHandle {
   // to 127.0.0.1 (loudly) rather than trust the call site or a doc-comment.
   const host = LOOPBACK_BIND.has(requested) ? requested : "127.0.0.1";
   if (host !== requested)
-    log(`忽略非 loopback 地址 ${requested}：管理面板无鉴权，强制绑 127.0.0.1（远程访问用 SSH 转发或 tailscale serve）`);
+    log(`Ignoring ${requested}. This dashboard has no authentication and binds to 127.0.0.1. Use SSH forwarding or tailscale serve for remote access.`);
   const server = Bun.serve({
     hostname: host,
     port: opts.port ?? DEFAULT_DASHBOARD_PORT,
@@ -161,7 +161,7 @@ export function startBrokerWeb(opts: BrokerWebOptions): BrokerWebHandle {
         return new Response("not found", { status: 404 });
       } catch (e) {
         log(`request failed: ${errMsg(e)}`);
-        return json({ error: "内部错误" }, 500);
+        return json({ error: "Internal error" }, 500);
       }
     },
   });
@@ -176,11 +176,11 @@ export function startBrokerWeb(opts: BrokerWebOptions): BrokerWebHandle {
 }
 
 const DASHBOARD_HTML = `<!doctype html>
-<html lang="zh">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentBridge 房间面板</title>
+<title>AgentBridge Room dashboard</title>
 <style>
   :root { color-scheme: light dark; }
   body { font: 15px/1.5 -apple-system, system-ui, "PingFang SC", sans-serif; padding: 24px; max-width: 960px; margin: 0 auto; }
@@ -203,10 +203,10 @@ const DASHBOARD_HTML = `<!doctype html>
 </style>
 </head>
 <body>
-<h1>🏠 AgentBridge 房间面板 <span class="muted" id="ts"></span></h1>
+<h1>🏠 AgentBridge Room dashboard <span class="muted" id="ts"></span></h1>
 <div class="bar">
-  <input id="name" placeholder="新房间名称（如：结账重构）" autocomplete="off">
-  <button id="create">创建房间</button>
+  <input id="name" aria-label="Room name" placeholder="New room name, e.g. Checkout refactor" autocomplete="off">
+  <button id="create">Create room</button>
 </div>
 <div id="msg"></div>
 <div id="rooms"></div>
@@ -218,21 +218,21 @@ function wbLine(wb){
   if(!wb) return '';
   const c=(a)=>Array.isArray(a)?a.length:0;
   const parts=[];
-  if(c(wb.contractsReady)) parts.push('已就绪契约 '+c(wb.contractsReady));
-  if(c(wb.inProgress)) parts.push('进行中 '+c(wb.inProgress));
-  if(c(wb.blockers)) parts.push('阻塞 '+c(wb.blockers));
-  if(c(wb.recentMilestones)) parts.push('最近里程碑 '+c(wb.recentMilestones));
+  if(c(wb.contractsReady)) parts.push('Contracts ready '+c(wb.contractsReady));
+  if(c(wb.inProgress)) parts.push('In progress '+c(wb.inProgress));
+  if(c(wb.blockers)) parts.push('Blockers '+c(wb.blockers));
+  if(c(wb.recentMilestones)) parts.push('Recent milestones '+c(wb.recentMilestones));
   return parts.length? '<div class="wb">📋 '+parts.map(esc).join(' · ')+'</div>' : '';
 }
 function render(state){
-  $("#ts").textContent = '更新于 '+new Date(state.generatedAt).toLocaleTimeString();
+  $("#ts").textContent = 'Updated at '+new Date(state.generatedAt).toLocaleTimeString();
   const el=$("#rooms");
-  if(!state.rooms.length){ el.innerHTML='<div class="empty">还没有房间。上面输入名称创建第一个。</div>'; return; }
+  if(!state.rooms.length){ el.innerHTML='<div class="empty">No rooms yet. Enter a room name above to create the first one.</div>'; return; }
   el.innerHTML = state.rooms.map(r=>
     '<div class="room"><h2>'+esc(r.name)+' <span class="muted">'+esc(r.roomId)+'</span></h2>'
-    +'<div class="muted">创建者 '+esc(r.createdBy)+' · 成员 '+r.members.length+'</div>'
+    +'<div class="muted">Created by '+esc(r.createdBy)+' · Members '+r.members.length+'</div>'
     +'<div class="members">'+r.members.map(m=>'<span>'+esc(m)+'</span>').join('')+'</div>'
-    +'<div class="join">加入：<code>abg join '+esc(r.roomId)+'</code></div>'
+    +'<div class="join">Join with <code>abg join '+esc(r.roomId)+'</code></div>'
     +wbLine(r.whiteboard)+'</div>'
   ).join('');
 }
@@ -242,14 +242,14 @@ async function refresh(){
 }
 $("#create").onclick = async ()=>{
   const name=$("#name").value.trim();
-  if(!name){ showMsg("请输入房间名称", false); return; }
+  if(!name){ showMsg("Enter a room name.", false); return; }
   $("#create").disabled=true;
   try{
     const r=await fetch('/api/rooms',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name})});
     const d=await r.json();
-    if(!r.ok){ showMsg(d.error||('创建失败 ('+r.status+')'), false); }
-    else { showMsg(d.created?('已创建房间 '+d.roomId):('房间 '+d.roomId+' 已存在，已确认你是成员'), true); $("#name").value=''; refresh(); }
-  }catch(e){ showMsg('请求失败：'+e, false); }
+    if(!r.ok){ showMsg(d.error||('Could not create room ('+r.status+')'), false); }
+    else { showMsg(d.created?('Created room '+d.roomId):('You already belong to room '+d.roomId+'.'), true); $("#name").value=''; refresh(); }
+  }catch(e){ showMsg('Request failed — '+e, false); }
   finally{ $("#create").disabled=false; }
 };
 $("#name").addEventListener('keydown', e=>{ if(e.key==='Enter') $("#create").click(); });

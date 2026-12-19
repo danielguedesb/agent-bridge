@@ -32,13 +32,13 @@ describe("formatKillReport", () => {
       "agentbridge claude",
     );
     const text = lines.join("\n");
-    expect(text).toContain("✅ 已停止 1 个: main-aaaa0000（daemon + Codex TUI）");
-    expect(text).toContain("⚪ 本来就没在运行 2 个: main-bbbb1111, main-cccc2222");
-    expect(text).toContain("❌ 失败 1 个: main-dddd3333");
+    expect(text).toContain("✅ Stopped (1) — main-aaaa0000 (daemon + Codex TUI)");
+    expect(text).toContain("⚪ Already idle (2) — main-bbbb1111, main-cccc2222");
+    expect(text).toContain("❌ Failed (1) — main-dddd3333");
     // e2e contract string must survive the rewrite.
     expect(text).toContain("AgentBridge stopped.");
     // killed-sentinel semantics must be explained (the #1 historical confusion).
-    expect(text).toContain("killed 哨兵");
+    expect(text).toContain("killed sentinel");
   });
 
   test("idle targets do NOT emit per-target detail blocks (noise control)", () => {
@@ -74,8 +74,8 @@ describe("formatKillReport", () => {
       "agentbridge claude",
     );
     const text = lines.join("\n");
-    expect(text).toContain("检测到 2 个仍在运行的 Claude Code 桥接前端 (pid 24698, 31320)");
-    expect(text).toContain("关闭并重开");
+    expect(text).toContain("Claude Code bridge processes still running (2) — PIDs 24698, 31320");
+    expect(text).toContain("close and reopen");
   });
 
   test("empty result set reports no pairs registered", () => {
@@ -105,18 +105,18 @@ describe("formatDoctorReport", () => {
   test("non-OK checks print their hint with the action arrow", () => {
     const lines = formatDoctorReport(
       report([
-        { name: "build drift", status: "fail", detail: "runtime differs", hint: "运行 `abg kill` 后重启对齐。" },
-        { name: "daemon health", status: "ok", detail: "healthz reachable", hint: "不该显示" },
+        { name: "build drift", status: "fail", detail: "runtime differs", hint: "Run `abg kill` and restart." },
+        { name: "daemon health", status: "ok", detail: "healthz reachable", hint: "should be hidden" },
       ]) as any,
     );
     const text = lines.join("\n");
-    expect(text).toContain("↳ 运行 `abg kill` 后重启对齐。");
-    expect(text).not.toContain("不该显示");
+    expect(text).toContain("↳ Run `abg kill` and restart.");
+    expect(text).not.toContain("should be hidden");
   });
 
   test("all-OK report concludes with a clean verdict", () => {
     const lines = formatDoctorReport(report([{ name: "env", status: "ok", detail: "fine" }]) as any);
-    expect(lines.join("\n")).toContain("结论: 全部检查通过 ✅");
+    expect(lines.join("\n")).toContain("All checks passed ✅");
   });
 
   test("FAIL-bearing report names the first FAIL as the priority", () => {
@@ -126,12 +126,12 @@ describe("formatDoctorReport", () => {
         { name: "build drift", status: "fail", detail: "d", hint: "h" },
       ]) as any,
     );
-    expect(lines.join("\n")).toContain("优先处理: build drift");
+    expect(lines.join("\n")).toContain("Address build drift first");
   });
 
   test("WARN-only report notes warns are often normal intermediate states", () => {
     const lines = formatDoctorReport(report([{ name: "codex tui (this pair)", status: "warn", detail: "w", hint: "h" }]) as any);
-    expect(lines.join("\n")).toContain("无 FAIL");
+    expect(lines.join("\n")).toContain("no failures");
   });
 });
 

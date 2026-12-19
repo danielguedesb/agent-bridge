@@ -1,7 +1,7 @@
 /**
  * Per-account advice cooldown (v3 P4 §3.4 / R8 / SUSPECT-6).
  *
- * The underutilization ("accelerate / delegate more") advice is account-level:
+ * The underutilization notice is account-level:
  * every bridge pair on this machine sees the SAME account quota, so without a
  * shared brake several daemons would each nag "split more parallel work" at the
  * same time and collectively push toward over-parallelism. An in-memory
@@ -33,7 +33,7 @@ import { atomicWriteJson } from "../atomic-json";
 export const DEFAULT_ADVICE_COOLDOWN_SEC = 1800;
 
 /** Advice directions the cooldown brakes. Open string for forward-compat, but
- * the only producer today is the underutilization / accelerate signal. */
+ * the only producer today is the underutilization signal. */
 export type AdviceDirection = "underutilization";
 
 const COOLDOWN_FILENAME = "advice-cooldown.json";

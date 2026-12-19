@@ -1,10 +1,4 @@
-/**
- * Shared human-readable rendering for budget snapshots.
- *
- * Used by both the `get_budget` MCP tool (claude-adapter) and the `abg budget`
- * CLI so the two surfaces stay consistent (plan v2.2 acceptance criterion).
- * User-facing text is Chinese per project convention.
- */
+/** Shared by the get_budget MCP tool and the abg budget CLI. */
 
 import { agentWeeklyFiveHourWindowsLeft } from "./burn-view";
 import { formatBeijing, formatBeijingClock } from "./format-time";
@@ -40,43 +34,39 @@ export function resolveGuardHardHint(
   return parsed;
 }
 
-function formatEpoch(epochSeconds: number | null | undefined): string {
-  return formatBeijing(epochSeconds);
-}
-
 function formatWindow(window: { util: number; resetEpoch: number } | null, label: string): string {
-  if (!window) return `${label} 未知`;
-  return `${label} ${window.util}%（重置 ${formatEpoch(window.resetEpoch)}）`;
+  if (!window) return `${label} unknown`;
+  return `${label} ${window.util}% (reset ${formatBeijing(window.resetEpoch)})`;
 }
 
 function formatAgent(name: string, usage: AgentUsage | null, snapshotAt: number): string {
-  if (!usage) return `${name}：未知（探测不可用）`;
+  if (!usage) return `${name} unknown (probe unavailable)`;
   const parts = [
     formatWindow(usage.fiveHour, "5h"),
-    formatWindow(usage.weekly, "周"),
-    `门控 ${usage.gateUtil}%`,
-    `预警 ${usage.warnUtil}%`,
+    formatWindow(usage.weekly, "weekly"),
+    `gate ${usage.gateUtil}%`,
+    `warn ${usage.warnUtil}%`,
   ];
   if (usage.rateLimitedUntil > 0) {
-    parts.push(`限流至 ${formatEpoch(usage.rateLimitedUntil)}`);
+    parts.push(`rate-limited until ${formatBeijing(usage.rateLimitedUntil)}`);
   }
   if (usage.parsedVia === "positional") {
-    parts.push("⚠️ 窗口识别使用位置兜底");
+    parts.push("⚠️ Window identified by position");
   }
   // Data age, not poll age: a stale probe cache served at poll time carries a
   // fresh-looking snapshot timestamp over hours-old numbers.
   const ageSec = usage.fetchedAt > 0 ? snapshotAt - usage.fetchedAt : 0;
   if (ageSec > 300) {
-    parts.push(`⚠️ 数据采集于 ${Math.round(ageSec / 60)} 分钟前`);
+    parts.push(`⚠️ Data collected ${Math.round(ageSec / 60)} min ago`);
   } else if (usage.stale) {
-    parts.push("（缓存数据）");
+    parts.push("cached data");
   }
-  return `${name}：${parts.join(" · ")}`;
+  return `${name} · ${parts.join(" · ")}`;
 }
 
 const WINDOW_LABELS: Record<BudgetWindowKey, string> = {
-  fiveHour: "5h 窗口",
-  weekly: "周窗口",
+  fiveHour: "5h window",
+  weekly: "weekly window",
 };
 
 /**
@@ -88,23 +78,23 @@ const WINDOW_LABELS: Record<BudgetWindowKey, string> = {
  */
 const RESET_TRUNCATION_EPSILON_SEC = 60;
 
-/** Format a duration as 「X小时Y分钟」 (minutes rounded; <1h shows 「Y分钟」). */
+/** Round to minutes and omit the hour component for durations under an hour. */
 export function formatDuration(seconds: number): string {
   const totalMinutes = Math.max(0, Math.round(seconds / 60));
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  if (hours === 0) return `${minutes}分钟`;
-  return `${hours}小时${minutes}分钟`;
+  if (hours === 0) return `${minutes}m`;
+  return `${hours}h ${minutes}m`;
 }
 
-/** Format an epoch as a Beijing-time wall-clock 「HH:MM」. */
+/** Format an epoch as a Beijing-time wall clock (HH:MM). */
 export function formatClockTime(epochSeconds: number): string {
   return formatBeijingClock(epochSeconds);
 }
 
 function formatWindowRate(label: string, rate: BurnRate | null): string | null {
   if (!rate) return null;
-  if (!rate.confident) return `${label} 采样中`;
+  if (!rate.confident) return `${label} sampling`;
   return `${label} ≈${rate.pctPerHour.toFixed(2)}%/h`;
 }
 
@@ -112,7 +102,7 @@ function formatWindowRate(label: string, rate: BurnRate | null): string | null {
  * The runway display segment. All numbers are the guard's verbatim fields
  * (constraint #2: the bridge never recomputes) — this function only formats:
  *  - duration from runway_seconds;
- *  - 「至 HH:MM」 from depleted_at_epoch (Beijing clock; omitted when absent);
+ *  - end time from depleted_at_epoch (omitted when absent),
  *  - the reset-truncation note when runway_seconds ends at the basis
  *    window's reset (refresh un-blocks before depletion would).
  */
@@ -127,13 +117,12 @@ function formatRunwaySegment(
     snapshotAt + runway.seconds >= basisWindow.resetEpoch - RESET_TRUNCATION_EPSILON_SEC;
 
   const clock = runway.depletedAtEpoch ? formatClockTime(runway.depletedAtEpoch) : null;
-  let clockNote: string;
-  if (clock) {
-    clockNote = truncatedByReset ? `至 ${clock} 窗口刷新即截断，` : `至 ${clock}，`;
-  } else {
-    clockNote = truncatedByReset ? "窗口刷新即截断，" : "";
-  }
-  return `约可再工作 ${formatDuration(runway.seconds)}（${clockNote}${WINDOW_LABELS[runway.basis]}为约束）`;
+  const notes = [
+    clock ? `until ${clock}` : null,
+    truncatedByReset ? "capped at reset" : null,
+    `limited by the ${WINDOW_LABELS[runway.basis]}`,
+  ].filter(Boolean);
+  return `estimated time left ${formatDuration(runway.seconds)} (${notes.join(", ")})`;
 }
 
 /**
@@ -159,7 +148,7 @@ function formatBurnRateLine(
 ): string | null {
   const parts = [
     formatWindowRate("5h", rates.fiveHour),
-    formatWindowRate("周", rates.weekly),
+    formatWindowRate("weekly", rates.weekly),
   ].filter((part): part is string => part !== null);
   if (parts.length === 0 && !runway) return null;
 
@@ -169,56 +158,35 @@ function formatBurnRateLine(
   }
   if (guardHardPct !== null) {
     parts.push(
-      `外层 guard 硬线 ${guardHardPct}%（v3 不可越过；runway 为中性口径，Claude 会先在硬线被外层停住）`,
+      `guard limit ${guardHardPct}% (Claude stops here even if the estimate assumes 100%)`,
     );
   }
-  return `${name} 燃尽率：${parts.join(" · ")}`;
-}
-
-function formatFiveHourWindowsLeftLine(snapshot: BudgetSnapshot): string | null {
-  const values: Array<[string, number]> = [];
-  const claude = agentWeeklyFiveHourWindowsLeft(snapshot.claude, snapshot.updatedAt);
-  const codex = agentWeeklyFiveHourWindowsLeft(snapshot.codex, snapshot.updatedAt);
-  if (claude !== null) values.push(["Claude", claude]);
-  if (codex !== null) values.push(["Codex", codex]);
-  if (values.length === 0) return null;
-
-  const unique = [...new Set(values.map(([, value]) => value.toFixed(1)))];
-  if (unique.length === 1) return `按当前节奏，周额度还够 ~${unique[0]} 个 5h 窗口`;
-
-  const byAgent = values.map(([name, value]) => `${name} ~${value.toFixed(1)}`).join(" / ");
-  return `按当前节奏，周额度还够 ${byAgent} 个 5h 窗口`;
+  return `${name} burn rate · ${parts.join(" · ")}`;
 }
 
 /** Seconds in one 5h window — the rate-limit window length. */
 const FIVE_HOUR_WINDOW_SEC = 5 * 3600;
 
-/**
- * "Clock-windows": how many 5h windows physically fit before each side's WEEKLY
- * reset = (weekly reset − now) ÷ 5h. Pure time arithmetic (no burn data needed),
- * rendered alongside the burn-based "周额度还够 ~N 个" line so the model can apply
- * the even-pacing test (budget-windows vs clock-windows) without doing the
- * date math itself. Null when no weekly reset is known / already past.
- */
+/** Number of 5h windows before the weekly reset, independent of burn rate. */
 function clockWindowsLeft(usage: AgentUsage | null, snapshotAt: number): number | null {
   const weekly = usage?.weekly;
   if (!weekly || weekly.resetEpoch <= snapshotAt) return null;
   return (weekly.resetEpoch - snapshotAt) / FIVE_HOUR_WINDOW_SEC;
 }
 
-function formatClockWindowsLine(snapshot: BudgetSnapshot): string | null {
-  const values: Array<[string, number]> = [];
-  const claude = clockWindowsLeft(snapshot.claude, snapshot.updatedAt);
-  const codex = clockWindowsLeft(snapshot.codex, snapshot.updatedAt);
-  if (claude !== null) values.push(["Claude", claude]);
-  if (codex !== null) values.push(["Codex", codex]);
-  if (values.length === 0) return null;
-
-  const unique = [...new Set(values.map(([, value]) => value.toFixed(1)))];
-  if (unique.length === 1) return `距周刷新还能容纳 ~${unique[0]} 个 5h 窗口（时钟）`;
-
-  const byAgent = values.map(([name, value]) => `${name} ~${value.toFixed(1)}`).join(" / ");
-  return `距周刷新还能容纳 ${byAgent} 个 5h 窗口（时钟）`;
+/** Combine equal estimates. Keep single-agent data explicitly attributed. */
+function formatWindowCounts(
+  snapshot: BudgetSnapshot,
+  count: typeof clockWindowsLeft,
+  describe: (value: string) => string,
+): string[] {
+  const claude = count(snapshot.claude, snapshot.updatedAt)?.toFixed(1);
+  const codex = count(snapshot.codex, snapshot.updatedAt)?.toFixed(1);
+  if (claude !== undefined && claude === codex) return [describe(claude)];
+  const lines: string[] = [];
+  if (claude !== undefined) lines.push(`Claude · ${describe(claude)}`);
+  if (codex !== undefined) lines.push(`Codex · ${describe(codex)}`);
+  return lines;
 }
 
 /**
@@ -227,7 +195,7 @@ function formatClockWindowsLine(snapshot: BudgetSnapshot): string | null {
  * (always-on since v3.2) and at least one side has a numeric line. Never a
  * decision input — mirrors the decision layer's effectiveDynamicLine.
  */
-function formatDynamicLineLine(snapshot: BudgetSnapshot): string | null {
+function formatDynamicThreshold(snapshot: BudgetSnapshot): string | null {
   const lines = snapshot.dynamicPauseLine;
   if (!lines) return null;
   const parts: string[] = [];
@@ -237,35 +205,20 @@ function formatDynamicLineLine(snapshot: BudgetSnapshot): string | null {
   ];
   for (const [name, line, usage] of entries) {
     if (line === null) continue;
-    const headroom = usage ? `（util ${usage.gateUtil}%，余量 ${(line - usage.gateUtil).toFixed(1)}）` : "";
+    const headroom = usage ? ` (usage ${usage.gateUtil}%, headroom ${(line - usage.gateUtil).toFixed(1)} pp)` : "";
     parts.push(`${name} ${line.toFixed(1)}%${headroom}`);
   }
   if (parts.length === 0) return null;
-  return `动态暂停线：${parts.join(" · ")}`;
+  return `Dynamic pause threshold · ${parts.join(" · ")}`;
 }
 
-const PHASE_LABELS: Record<BudgetSnapshot["phase"], string> = {
-  normal: "normal（正常）",
-  balance: "balance（需均衡）",
-  // v3 P4: `parallel` is retired (never produced); kept for legacy snapshot
-  // deserialization. `underutilized` is the current advise phase.
-  parallel: "parallel（已退役）",
-  underutilized: "underutilized（额度欠载，建议提速）",
-  // Side-neutral: the detail line below distinguishes handoff / codex-only / joint.
-  paused: "paused（预算干预中）",
-};
-
-/** Render a budget snapshot as readable Chinese text. */
 export function renderBudgetSnapshot(
   snapshot: BudgetSnapshot,
   options: { guardHardPct?: number } = {},
 ): string {
   const guardHardPct = options.guardHardPct ?? resolveGuardHardHint();
   const lines: string[] = [];
-  // `?? snapshot.phase` degrades an unknown phase (cross-version skew / a future
-  // phase a stale bundle has not learned) to its raw string instead of rendering
-  // "undefined".
-  lines.push(`【预算快照 · 账号级】阶段：${PHASE_LABELS[snapshot.phase] ?? snapshot.phase} · 更新于 ${formatEpoch(snapshot.updatedAt)}（时间均为北京时间 UTC+8）`);
+  lines.push(`[Account budget] ${snapshot.phase} · Updated ${formatBeijing(snapshot.updatedAt)} (all times UTC+8)`);
   lines.push(formatAgent("Claude", snapshot.claude, snapshot.updatedAt));
   lines.push(formatAgent("Codex", snapshot.codex, snapshot.updatedAt));
 
@@ -293,22 +246,22 @@ export function renderBudgetSnapshot(
     );
     if (codexLine) lines.push(codexLine);
   }
-  const fiveHourWindowsLeftLine = formatFiveHourWindowsLeftLine(snapshot);
-  if (fiveHourWindowsLeftLine) lines.push(fiveHourWindowsLeftLine);
-  const clockWindowsLine = formatClockWindowsLine(snapshot);
-  if (clockWindowsLine) lines.push(clockWindowsLine);
+  lines.push(...formatWindowCounts(snapshot, agentWeeklyFiveHourWindowsLeft,
+    (value) => `Weekly quota covers ~${value} 5h windows at the current pace`));
+  lines.push(...formatWindowCounts(snapshot, clockWindowsLeft,
+    (value) => `Time to weekly reset ≈ ${value} 5h windows`));
 
-  const dynamicLineLine = formatDynamicLineLine(snapshot);
-  if (dynamicLineLine) lines.push(dynamicLineLine);
+  const threshold = formatDynamicThreshold(snapshot);
+  if (threshold) lines.push(threshold);
 
   if (snapshot.claude && snapshot.codex) {
     const abs = Math.abs(snapshot.driftPct);
     if (abs > 0) {
       const heavier = snapshot.driftPct > 0 ? "Claude" : "Codex";
       const lighter = snapshot.driftPct > 0 ? "Codex" : "Claude";
-      lines.push(`漂移：${heavier} 比 ${lighter} 高 ${abs} 个百分点`);
+      lines.push(`${heavier} usage is ${abs} percentage points above ${lighter}`);
     } else {
-      lines.push("漂移：双方持平");
+      lines.push("Usage is equal");
     }
   }
 
@@ -316,41 +269,37 @@ export function renderBudgetSnapshot(
     // Estimate only: an early weekly refresh resets both windows ahead of
     // schedule, so release always follows live probes, not this timestamp.
     const resume = snapshot.resumeAfterEpoch
-      ? `；预计恢复 ${formatEpoch(snapshot.resumeAfterEpoch)}（以实测为准；提前刷新会更早解除）`
+      ? ` · Estimated recovery at ${formatBeijing(snapshot.resumeAfterEpoch)}. Live usage determines recovery. An early reset can end the pause sooner.`
       : "";
-    const reason = snapshot.pauseReason ?? "额度接近耗尽";
+    const reason = snapshot.pauseReason ?? "Quota nearly exhausted";
     if (snapshot.pauseSide === "claude" && !snapshot.gateClosed) {
-      lines.push(`接力中：Claude 侧额度耗尽，已交接 Codex 继续推进（闸门开放） — ${reason}${resume}`);
+      lines.push(`Handoff to Codex (Claude quota low, gate open) · ${reason}${resume}`);
     } else if (snapshot.pauseSide === "codex") {
-      lines.push(`暂停：Codex 侧额度耗尽（闸门关闭，Claude 可 solo 推进独立部分） — ${reason}${resume}`);
+      lines.push(`Codex paused (gate closed, Claude can continue independent work) · ${reason}${resume}`);
     } else {
-      lines.push(`暂停：双侧联合暂停（闸门关闭） — ${reason}${resume}`);
+      lines.push(`Joint pause (gate closed) · ${reason}${resume}`);
     }
   } else if (snapshot.gateState === "admission-closed") {
-    // v3 P3 backlog: the gate can be admission-closed WITHOUT being paused (5h
-    // finishing protection on the Codex side). A bare "暂停：否" would hide that new
-    // Codex tasks are being declined, so surface the finishing-protection state.
-    // `gateState` is optional (back-compat): an old snapshot without it falls
-    // through to the plain "暂停：否" below.
-    lines.push("暂停：否 · 收尾保护：admission-closed（Codex 侧仅放行 wrap-up/steer，新任务会被拒 budget_admission）");
+    // Existing work can continue even when new tasks are blocked.
+    lines.push("Running · Wrap-up mode (admission-closed). Codex accepts wrap-up and steering only. New tasks return budget_admission.");
   } else {
-    lines.push("暂停：否");
+    lines.push("Running");
   }
 
   if (snapshot.parallelRecommended) {
-    lines.push("并行建议：额度富余且临近结算，建议拆分更多并行子任务");
+    lines.push("There is capacity for parallel work if needed.");
   }
   if (snapshot.codexTier !== "full") {
-    lines.push(`Codex 档位：${snapshot.codexTier}`);
+    lines.push(`Codex tier ${snapshot.codexTier}`);
   }
   if (snapshot.claudeAdvice) {
-    lines.push(`Claude 建议：${snapshot.claudeAdvice}`);
+    lines.push(`Claude advice · ${snapshot.claudeAdvice}`);
   }
 
-  lines.push("注：百分比为订阅账号级用量（同机其他会话共享同一额度池）。");
+  lines.push("Percentages reflect account-level usage across sessions sharing the subscription.");
   return lines.join("\n");
 }
 
 /** Rendered fallback when budget sensing is unavailable (probe missing or disabled). */
 export const BUDGET_UNAVAILABLE_TEXT =
-  "预算感知不可用：未检测到 agent-quota-guard 探针（~/.budget-guard/bin/budget-probe）或 budget 功能已禁用。协作不受影响。";
+  "Budget data unavailable. The agent-quota-guard probe (~/.budget-guard/bin/budget-probe) is missing or budget tracking is disabled. Collaboration can continue.";

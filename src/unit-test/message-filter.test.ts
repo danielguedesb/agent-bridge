@@ -387,4 +387,3 @@ describe("StatusBuffer bounded buffer (LOW-2)", () => {
     buf.dispose();
   });
 });
-// (The bridge-contract marker spec moved to AGENTS_MD_SECTION; see role-patterns.test.ts.)

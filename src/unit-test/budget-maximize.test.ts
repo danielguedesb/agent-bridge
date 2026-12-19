@@ -1,5 +1,5 @@
 /**
- * v3.2 — time-aware dynamic pause line (07-额度协调与策略v3.md §3.1), the
+ * v3.2 — time-aware dynamic pause line (budget strategy), the
  * SOLE budget strategy (conserve|maximize selector removed). targetUtil = 98.
  *
  * Covers:
@@ -395,20 +395,20 @@ describe("renderBudgetInterventionDirective — Q10 resume-condition text", () =
 
   test("codex side: resume text describes the dynamic line, not 30%", () => {
     const text = renderBudgetInterventionDirective(claudeU, codexU, "codex", "r", NOW + 3600, MAXIMIZE);
-    expect(text).toContain("动态暂停线");
+    expect(text).toContain("dynamic pause threshold");
     expect(text).toContain("− 5%");
-    expect(text).not.toContain("gateUtil 低于 30%");
+    expect(text).not.toContain("gateUtil below 30%");
   });
 
   test("claude side: handoff resume text describes the dynamic line", () => {
     const text = renderBudgetInterventionDirective(claudeU, codexU, "claude", "r", NOW + 3600, MAXIMIZE);
-    expect(text).toContain("动态暂停线");
-    expect(text).not.toContain("低于 30%");
+    expect(text).toContain("dynamic pause threshold");
+    expect(text).not.toContain("below 30%");
   });
 
   test("both sides: joint resume text describes the dynamic line", () => {
     const text = renderBudgetInterventionDirective(claudeU, codexU, "both", "r", NOW + 3600, MAXIMIZE);
-    expect(text).toContain("动态暂停线");
-    expect(text).not.toContain("都低于 30%");
+    expect(text).toContain("dynamic pause threshold");
+    expect(text).not.toContain("both below 30%");
   });
 });

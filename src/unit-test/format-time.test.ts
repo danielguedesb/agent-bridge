@@ -5,7 +5,7 @@ import { formatBeijing, formatBeijingClock } from "../budget/format-time";
 // host timezone — they verify the +8h Beijing (Asia/Shanghai) conversion.
 describe("formatBeijing", () => {
   test("renders an epoch as Beijing-time YYYY-MM-DD HH:MM (UTC+8)", () => {
-    // 2026-06-17 16:00 UTC = 2026-06-18 00:00 北京时间 (next day).
+    // 2026-06-17 16:00 UTC = 2026-06-18 00:00 Beijing time (next day).
     const epoch = Date.UTC(2026, 5, 17, 16, 0, 0) / 1000;
     expect(formatBeijing(epoch)).toBe("2026-06-18 00:00");
   });
@@ -15,23 +15,23 @@ describe("formatBeijing", () => {
     expect(formatBeijing(epoch)).not.toContain("Z");
   });
 
-  test("returns 未知 for missing / non-positive / invalid input", () => {
-    expect(formatBeijing(0)).toBe("未知");
-    expect(formatBeijing(null)).toBe("未知");
-    expect(formatBeijing(undefined)).toBe("未知");
-    expect(formatBeijing(-5)).toBe("未知");
+  test("returns unknown for missing / non-positive / invalid input", () => {
+    expect(formatBeijing(0)).toBe("unknown");
+    expect(formatBeijing(null)).toBe("unknown");
+    expect(formatBeijing(undefined)).toBe("unknown");
+    expect(formatBeijing(-5)).toBe("unknown");
   });
 });
 
 describe("formatBeijingClock", () => {
   test("renders a Beijing-time HH:MM wall clock (UTC+8)", () => {
-    // 2026-06-17 16:05 UTC = 2026-06-18 00:05 北京时间.
+    // 2026-06-17 16:05 UTC = 2026-06-18 00:05 Beijing time.
     const epoch = Date.UTC(2026, 5, 17, 16, 5, 0) / 1000;
     expect(formatBeijingClock(epoch)).toBe("00:05");
   });
 
-  test("returns 未知 for invalid input", () => {
-    expect(formatBeijingClock(0)).toBe("未知");
-    expect(formatBeijingClock(null)).toBe("未知");
+  test("returns unknown for invalid input", () => {
+    expect(formatBeijingClock(0)).toBe("unknown");
+    expect(formatBeijingClock(null)).toBe("unknown");
   });
 });

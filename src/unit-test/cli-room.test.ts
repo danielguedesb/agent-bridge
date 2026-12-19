@@ -66,27 +66,27 @@ describe("cli/room", () => {
     }
   });
 
-  it("supports Chinese room names, auto-joins the creator, and reports created vs reused", async () => {
+  it("supports Unicode room names, auto-joins the creator, and reports created vs reused", async () => {
     dir = mkdtempSync(join(tmpdir(), "agentbridge-room-"));
     const dbPath = join(dir, "collab.db");
     const identityId = await seedLogin(dir, dbPath);
     cwd = mkdtempSync(join(tmpdir(), "agentbridge-room-cwd-"));
 
-    const first = await createRoom({ name: "结账", cwd, dbPath });
-    expect(first).toEqual({ roomId: "结账", created: true });
+    const first = await createRoom({ name: "café", cwd, dbPath });
+    expect(first).toEqual({ roomId: "café", created: true });
 
     // creator is auto-joined + cwd mapped — no separate `abg join` needed
     const store = new SqliteStore(dbPath);
     try {
       const svc = new RoomService(store);
-      expect(await svc.isMember("结账", identityId)).toBe(true);
-      expect(await svc.resolveRoomForCwd(cwd)).toBe("结账");
+      expect(await svc.isMember("café", identityId)).toBe(true);
+      expect(await svc.resolveRoomForCwd(cwd)).toBe("café");
     } finally {
       await store.close();
     }
 
     // creating the same slug again reuses it (created=false), creator still a member
-    expect(await createRoom({ name: "结账", cwd, dbPath })).toEqual({ roomId: "结账", created: false });
+    expect(await createRoom({ name: "café", cwd, dbPath })).toEqual({ roomId: "café", created: false });
   });
 
   it("throws a friendly 'abg auth login' error when not logged in", async () => {
@@ -152,7 +152,7 @@ describe("cli/room", () => {
     expect(out).toContain("abg auth login --token "); // invitee installs the issued token
     // broker-url now rides on `abg join` (persisted), so the env-var dance is gone
     expect(out).toContain("abg join ship-it --broker-url ws://100.90.1.42:4700/ws");
-    expect(out).toContain("记住 broker 地址"); // the persistence note (no env var / no restart)
+    expect(out).toContain("saves the broker address"); // the persistence note (no env var / no restart)
     expect(out).not.toContain("export AGENTBRIDGE_BROKER_URL=");
     expect(out).not.toContain("~/.zshrc");
   });
@@ -201,7 +201,7 @@ describe("cli/room", () => {
 
     await expect(
       inviteRoomMember({ roomId: "secret", identityId: "mallory@x.com", dbPath }),
-    ).rejects.toThrow(/只有房间成员能邀请/);
+    ).rejects.toThrow(/Only room members can invite/);
   });
 
   it("invite: preserves an existing display name when --name is omitted", async () => {
@@ -279,7 +279,7 @@ describe("cli/room", () => {
     await seedLogin(dir, dbPath);
     await expect(
       removeRoomMember({ roomId: "ghost", identityId: "bob@x.com", dbPath }),
-    ).rejects.toThrow(/房间不存在/);
+    ).rejects.toThrow(/Room not found/);
   });
 
   it("create --password: stores a verifiable hash, never the plaintext", async () => {
@@ -334,8 +334,8 @@ describe("cli/room", () => {
     } finally {
       await store.close();
     }
-    await expect(setRoomPasswordCli({ roomId: "secret", password: "pw", dbPath })).rejects.toThrow(/只有房间成员能设置口令/);
-    await expect(setRoomPasswordCli({ roomId: "ghost", password: "pw", dbPath })).rejects.toThrow(/房间不存在/);
+    await expect(setRoomPasswordCli({ roomId: "secret", password: "pw", dbPath })).rejects.toThrow(/Only room members can set a password/);
+    await expect(setRoomPasswordCli({ roomId: "ghost", password: "pw", dbPath })).rejects.toThrow(/Room not found/);
   });
 
   it("remove: reports roomHasPassword so the CLI can warn that removal alone isn't revocation (R3)", async () => {

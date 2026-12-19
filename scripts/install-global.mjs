@@ -498,8 +498,8 @@ function warnAboutSurvivingFrontends() {
     .map((m) => Number(m[1]));
   if (frontends.length === 0) return;
   process.stdout.write(
-    `# ⚠️  检测到 ${frontends.length} 个仍在运行的 Claude Code 桥接前端 (pid ${frontends.join(", ")})：\n` +
-      "#     它们窗口内加载的仍是旧插件代码——请关闭并重开这些 Claude Code 窗口以使用新版本。\n",
+    `# Found ${frontends.length} running Claude Code bridge processes (PIDs ${frontends.join(", ")}).\n` +
+      "# Restart those Claude Code sessions to load the updated plugin.\n",
   );
 }
 

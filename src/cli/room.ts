@@ -34,9 +34,9 @@ async function readPasswordFromStdin(): Promise<string> {
  */
 export async function currentIdentityId(store: Store, dbPath: string): Promise<string> {
   const token = readAuthToken(dbPath);
-  if (token === null) throw new Error("未找到登录令牌，请先运行 abg auth login");
+  if (token === null) throw new Error("Missing token. Run abg auth login first.");
   const identityId = await store.resolveToken(token);
-  if (!identityId) throw new Error("登录令牌无效，请先运行 abg auth login");
+  if (!identityId) throw new Error("Invalid token. Run abg auth login again.");
   return identityId;
 }
 
@@ -65,7 +65,7 @@ export async function createRoom(opts: {
     } else if (!(await svc.isMember(roomId, createdBy))) {
       // Closed-by-default (§11.2): `create` must NOT self-grant membership of an
       // EXISTING room — that reopens the self-join hole `joinRoom` closed.
-      throw new Error(`房间 ${roomId} 已存在且你（${createdBy}）不是成员；请让成员 abg room add ${createdBy}`);
+      throw new Error(`Room ${roomId} already exists. ${createdBy} is not a member. Ask a member to run abg room add ${roomId} ${createdBy}.`);
     }
     // Optional self-service-join password (§11.2): a member (incl. the just-created creator) may set it.
     // Hashed at rest. An empty value is treated as "not provided" here — use `room set-password` to clear.
@@ -118,7 +118,7 @@ export async function joinRoom(opts: {
       // requires a valid local login, which is correct for the single-machine path.
       const agentId = await currentIdentityId(store, dbPath);
       if (!(await svc.isMember(opts.roomId, agentId))) {
-        throw new Error(`你（${agentId}）不是 ${opts.roomId} 的成员；请让房间成员在 broker 机上 abg room add ${agentId}`);
+        throw new Error(`${agentId} is not a member of ${opts.roomId}. Ask a member to run abg room add ${opts.roomId} ${agentId} on the broker.`);
       }
       await svc.mapCwd(opts.cwd ?? process.cwd(), opts.roomId);
       return { roomId: opts.roomId, agentId, local: true };
@@ -146,9 +146,9 @@ export async function addRoomMember(opts: { roomId: string; identityId: string; 
   try {
     const caller = await currentIdentityId(store, dbPath);
     const svc = new RoomService(store);
-    if ((await svc.getRoom(opts.roomId)) === null) throw new Error(`房间不存在：${opts.roomId}（先 abg room create）`);
+    if ((await svc.getRoom(opts.roomId)) === null) throw new Error(`Room not found — ${opts.roomId}. Run abg room create first.`);
     if (!(await svc.isMember(opts.roomId, caller))) {
-      throw new Error(`只有房间成员能加人；你（${caller}）不是 ${opts.roomId} 的成员`);
+      throw new Error(`Only room members can add people. ${caller} is not a member of ${opts.roomId}.`);
     }
     await svc.join(opts.roomId, opts.identityId);
   } finally {
@@ -179,9 +179,9 @@ export async function inviteRoomMember(opts: {
   try {
     const caller = await currentIdentityId(store, dbPath);
     const roomSvc = new RoomService(store);
-    if ((await roomSvc.getRoom(opts.roomId)) === null) throw new Error(`房间不存在：${opts.roomId}（先 abg room create）`);
+    if ((await roomSvc.getRoom(opts.roomId)) === null) throw new Error(`Room not found — ${opts.roomId}. Run abg room create first.`);
     if (!(await roomSvc.isMember(opts.roomId, caller))) {
-      throw new Error(`只有房间成员能邀请；你（${caller}）不是 ${opts.roomId} 的成员`);
+      throw new Error(`Only room members can invite people. ${caller} is not a member of ${opts.roomId}.`);
     }
     const idSvc = new IdentityService(store);
     const existing = await idSvc.getIdentity(opts.identityId);
@@ -216,9 +216,9 @@ export async function removeRoomMember(opts: {
   try {
     const caller = await currentIdentityId(store, dbPath);
     const svc = new RoomService(store);
-    if ((await svc.getRoom(opts.roomId)) === null) throw new Error(`房间不存在：${opts.roomId}`);
+    if ((await svc.getRoom(opts.roomId)) === null) throw new Error(`Room not found — ${opts.roomId}.`);
     if (!(await svc.isMember(opts.roomId, caller))) {
-      throw new Error(`只有房间成员能移除成员；你（${caller}）不是 ${opts.roomId} 的成员`);
+      throw new Error(`Only room members can remove people. ${caller} is not a member of ${opts.roomId}.`);
     }
     await svc.leave(opts.roomId, opts.identityId);
     return { roomHasPassword: (await svc.getRoomPasswordHash(opts.roomId)) !== null };
@@ -227,10 +227,16 @@ export async function removeRoomMember(opts: {
   }
 }
 
-const ROOM_USAGE =
-  "用法：abg room create <name> [--password <口令>|--password-stdin] | abg room list | abg room invite <roomId> <identityId> [--name <displayName>] [--broker-url <ws://…>] | abg room set-password <roomId> --password <口令>|--password-stdin|--clear | abg room add <roomId> <identityId> | abg room remove <roomId> <identityId>";
-
-/** Dispatch `abg room <subcommand>`: `create <name>` / `list`. */
+const INVITE_USAGE = "abg room invite <roomId> <identityId> [--name <displayName>] [--broker-url <url>]";
+const PASSWORD_USAGE = "abg room set-password <roomId> (--password <password> | --password-stdin | --clear)";
+const ROOM_USAGE = [
+  "Usage: abg room create <name> [--password <password> | --password-stdin]",
+  "abg room list",
+  INVITE_USAGE,
+  PASSWORD_USAGE,
+  "abg room add <roomId> <identityId>",
+  "abg room remove <roomId> <identityId>",
+].join("\n       ");
 /**
  * Set or clear a room's self-service-join password (§11.2). Member-only: only an existing member may
  * change the join secret. A null/empty password clears it (back to invite-only). Runs against the
@@ -246,9 +252,9 @@ export async function setRoomPasswordCli(opts: {
   try {
     const caller = await currentIdentityId(store, dbPath);
     const svc = new RoomService(store);
-    if ((await svc.getRoom(opts.roomId)) === null) throw new Error(`房间不存在：${opts.roomId}`);
+    if ((await svc.getRoom(opts.roomId)) === null) throw new Error(`Room not found — ${opts.roomId}.`);
     if (!(await svc.isMember(opts.roomId, caller))) {
-      throw new Error(`只有房间成员能设置口令；你（${caller}）不是 ${opts.roomId} 的成员`);
+      throw new Error(`Only room members can set a password. ${caller} is not a member of ${opts.roomId}.`);
     }
     await svc.setRoomPassword(opts.roomId, opts.password ? hashPassword(opts.password) : null);
   } finally {
@@ -272,7 +278,7 @@ export async function joinRoomWithPassword(opts: {
   const dbPath = resolveDbPath(opts.dbPath);
   const token = readAuthToken(dbPath);
   if (!token) {
-    throw new Error("未登录：请先 abg auth login --token <broker 签发的令牌>，再用房间口令自助加入");
+    throw new Error("Before joining with a room password, run abg auth login --token <broker-issued token>.");
   }
   const client = new BrokerClient({ url: resolveBrokerUrl(opts.brokerUrl), token });
   try {
@@ -310,24 +316,24 @@ export async function runRoom(args: string[]): Promise<void> {
       if (stdin) password = await readPasswordFromStdin();
       const name = nameParts.join(" ").trim();
       if (!name) {
-        console.error("缺少房间名称。");
+        console.error("A room name is required.");
         console.error(ROOM_USAGE);
         process.exit(1);
         return;
       }
       if (password === "") {
-        console.error("口令为空：--password <口令> / --password-stdin 需要非空口令（都省略则建无口令房）。");
+        console.error("Password cannot be empty. Omit both password flags to create an invite-only room.");
         process.exit(1);
         return;
       }
       const { roomId, created } = await createRoom({ name, password });
       console.log(
         created
-          ? `已创建房间 ${roomId}（${name}），你已加入；该目录今后会自动加入`
-          : `房间 ${roomId} 已存在，已为你加入；该目录今后会自动加入`,
+          ? `Created and joined room ${roomId} (${name}). This directory will join automatically.`
+          : `Joined existing room ${roomId}. This directory will join automatically.`,
       );
       if (password) {
-        console.log(`已设置自助加入口令：他人可 abg join ${roomId} --password <口令> 自助加入（口令请通过安全渠道带外发，勿随仓库提交）`);
+        console.log(`Members can join with abg join ${roomId} --password-stdin. Share the password privately and keep it out of the repository.`);
       }
       break;
     }
@@ -345,23 +351,23 @@ export async function runRoom(args: string[]): Promise<void> {
       }
       if (stdin) password = await readPasswordFromStdin();
       if (!roomId || !provided) {
-        console.error("用法：abg room set-password <roomId> --password <口令>|--password-stdin   ｜   abg room set-password <roomId> --clear（移除口令，恢复仅邀请）");
+        console.error(`Usage: ${PASSWORD_USAGE}`);
         process.exit(1);
         return;
       }
       if (password === "") {
-        console.error("口令为空：--password <口令> / --password-stdin 需要非空口令；要移除口令请用 --clear。");
+        console.error("Password cannot be empty. Use --clear to return to invite-only access.");
         process.exit(1);
         return;
       }
       await setRoomPasswordCli({ roomId, password });
-      console.log(password ? `已为房间 ${roomId} 设置自助加入口令` : `已移除房间 ${roomId} 的口令（恢复仅邀请加入）`);
+      console.log(password ? `Set the join password for room ${roomId}.` : `Cleared the password. Room ${roomId} is invite-only.`);
       break;
     }
     case "list": {
       const rooms = await listRooms({});
       if (rooms.length === 0) {
-        console.log("（暂无房间）");
+        console.log("No rooms yet.");
         break;
       }
       for (const r of rooms) {
@@ -383,22 +389,22 @@ export async function runRoom(args: string[]): Promise<void> {
         else if (a.startsWith("--broker-url=")) brokerUrl = a.slice("--broker-url=".length);
       }
       if (!roomId || !identityId) {
-        console.error("用法：abg room invite <roomId> <identityId> [--name <displayName>] [--broker-url <ws://…>]");
+        console.error(`Usage: ${INVITE_USAGE}`);
         process.exit(1);
         return;
       }
       const { token, brokerUrl: url } = await inviteRoomMember({ roomId, identityId, name, brokerUrl });
-      console.log(`已邀请 ${identityId} 加入房间 ${roomId}。把下面两行通过安全渠道带外发给 ${identityId}，让它在自己机器上运行：`);
+      console.log(`Invited ${identityId} to room ${roomId}. Send the next two commands privately for them to run on their machine.`);
       console.log(`  abg auth login --token ${token}`);
       console.log(`  abg join ${roomId} --broker-url ${url}`);
       console.log("");
-      console.log("（join 会记住 broker 地址，下次 agentbridge claude 启动时自动连接——无需设 AGENTBRIDGE_BROKER_URL、无需重启 daemon。）");
-      console.log("（注：重复 invite 会另签一个新 token、旧 token 不会自动失效；要作废旧 token 用 abg auth revoke --id <id>。）");
+      console.log("The join command saves the broker address for future sessions. No environment variable or daemon restart is required.");
+      console.log("Earlier invitations remain valid. To revoke all tokens for this identity, run abg auth revoke --id <id>.");
       if (isLoopbackBrokerUrl(url)) {
         console.log("");
-        console.log(`⚠️ 上面的 broker 地址 ${url} 仅本机可达，对方跨机连不上。请改用 broker 机的可路由地址重发：`);
-        console.log(`   abg room invite ${roomId} ${identityId} --broker-url ws://<broker 的 Tailscale 100.x 或局域网 IP>:4700/ws`);
-        console.log("   （该地址见 broker 机上 abg broker start 打印的连接卡）");
+        console.log(`⚠️ ${url} only works on this machine. For remote access, issue an invitation with a reachable address.`);
+        console.log(`   abg room invite ${roomId} ${identityId} --broker-url ws://<broker-ip>:4700/ws`);
+        console.log("   Check the output of abg broker start for the Tailscale or LAN address and port.");
       }
       break;
     }
@@ -407,25 +413,25 @@ export async function runRoom(args: string[]): Promise<void> {
       const roomId = args[1];
       const identityId = args[2];
       if (!roomId || !identityId) {
-        console.error(`用法：abg room ${sub} <roomId> <identityId>`);
+        console.error(`Usage: abg room ${sub} <roomId> <identityId>`);
         process.exit(1);
         return;
       }
       if (sub === "add") {
         await addRoomMember({ roomId, identityId });
-        console.log(`已把 ${identityId} 加入房间 ${roomId}（现在它可订阅/发布该房）`);
+        console.log(`Added ${identityId} to room ${roomId} with permission to subscribe and publish.`);
       } else {
         const { roomHasPassword } = await removeRoomMember({ roomId, identityId });
-        console.log(`已把 ${identityId} 移出房间 ${roomId}（它将无法再订阅/发布该房）`);
+        console.log(`Removed ${identityId} from room ${roomId} and revoked permission to subscribe and publish.`);
         if (roomHasPassword) {
-          console.log(`⚠️ 该房设有自助加入口令——仅 remove 挡不住知道口令的人：对方仍持有效 token 时可 abg join ${roomId} --password 自助加回。`);
-          console.log(`   要真正排除，请同时改/清口令：abg room set-password ${roomId} --password <新口令>  或  abg room set-password ${roomId} --clear`);
+          console.log("⚠️ Anyone with the room password and a valid token can rejoin. Rotate or clear the password to prevent this.");
+          console.log(`   abg room set-password ${roomId} --password-stdin  |  abg room set-password ${roomId} --clear`);
         }
       }
       break;
     }
     default:
-      console.error(`未知的 room 子命令：${sub ?? "(空)"}`);
+      console.error(`Unknown room subcommand “${sub ?? "(missing)"}”`);
       console.error(ROOM_USAGE);
       process.exit(1);
   }
@@ -449,26 +455,26 @@ export async function runJoin(args: string[]): Promise<void> {
   }
   if (stdin) password = await readPasswordFromStdin();
   if (!roomId) {
-    console.error("用法：abg join <roomId> [--password <口令> | --password-stdin] [--broker-url <ws://…>]");
+    console.error("Usage: abg join <roomId> [--password <password> | --password-stdin] [--broker-url <ws://…>]");
     process.exit(1);
     return;
   }
   if (password !== undefined) {
     if (password === "") {
-      console.error("口令为空：abg join <roomId> --password <口令>");
+      console.error("Password cannot be empty. Pass a password with --password or --password-stdin.");
       process.exit(1);
       return;
     }
     await joinRoomWithPassword({ roomId, password, brokerUrl });
     if (brokerUrl) writeBrokerUrl(resolveDbPath(), brokerUrl);
-    console.log(`已用房间口令自助加入 ${roomId}（broker 已校验口令并授予成员资格）；该目录今后会自动加入`);
+    console.log(`The broker accepted the password and granted membership in ${roomId}. This directory will join automatically.`);
     return;
   }
   const result = await joinRoom({ roomId });
   if (brokerUrl) writeBrokerUrl(resolveDbPath(), brokerUrl);
   if (result.local) {
-    console.log(`已把当前目录关联到房间 ${result.roomId}（agent ${result.agentId}，你已是成员）；该目录今后会自动加入`);
+    console.log(`Joined room ${result.roomId} as ${result.agentId}. This directory will join automatically.`);
   } else {
-    console.log(`本地无房间 ${result.roomId} 的记录，已把当前目录映射过去（远程房间）；连接 broker 时由其校验成员制——只有成员能订阅/发布。该目录今后会自动加入`);
+    console.log(`Mapped this directory to remote room ${result.roomId} for automatic joining. The broker verifies membership before allowing subscriptions or posts.`);
   }
 }

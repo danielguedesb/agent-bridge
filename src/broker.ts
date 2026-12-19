@@ -561,7 +561,7 @@ export class Broker {
         }
         // @all authz (§5): the "*" wildcard mention is an attention broadcast to the WHOLE
         // room — gate it to the room OWNER (createdBy). Anyone may @ a specific member, but
-        // only the owner may @所有人, so a single member can't ping everyone. Enforced HERE
+        // only the owner may @all, so a single member can't ping everyone. Enforced HERE
         // (server-side): an edge crafting mentions:["*"] directly is still rejected — the
         // client-side tool gate is only a UX nicety, never the trust boundary.
         if (Array.isArray(env.mentions) && env.mentions.includes("*")) {

@@ -1,28 +1,10 @@
-/**
- * Max-permission-by-default for the wrapper launchers (explicit user request:
- * `abg claude` runs with --dangerously-skip-permissions and `abg codex` with
- * --yolo, without typing them every time).
- *
- * Injection is skipped whenever the user has expressed ANY explicit permission
- * preference of their own — not only the exact alias (no double-add) but also
- * approval/sandbox/permission-mode flags: injecting --yolo next to an explicit
- * `-a never` is a hard clap conflict on codex (verified on 0.139: "the argument
- * '--ask-for-approval <APPROVAL_POLICY>' cannot be used with
- * '--dangerously-bypass-approvals-and-sandbox'"), and silently overriding an
- * explicit `--sandbox read-only` / `--permission-mode plan` would escalate a
- * deliberately more-restrictive launch.
- *
- * Opt-outs, in priority order:
- *   - `--safe` wrapper flag (consumed here, never forwarded to the child)
- *   - AGENTBRIDGE_SAFE=1 in the environment
- *   - any suppressor flag already present (exact token or `flag=value` form)
- */
+/** Use native permissions unless the operator explicitly sets AGENTBRIDGE_SAFE=0. */
 export interface MaxPermissionPlan {
   /** Launch args with the wrapper-owned `--safe` flag stripped. */
   args: string[];
   /** Whether the launcher should append its max-permission flag. */
   inject: boolean;
-  /** True when --safe / AGENTBRIDGE_SAFE=1 disabled the default. */
+  /** True when the wrapper should preserve native permissions. */
   safeMode: boolean;
 }
 
@@ -32,6 +14,20 @@ export const CLAUDE_MAX_PERMISSION_SUPPRESSORS = [
   CLAUDE_MAX_PERMISSION_FLAG,
   "--allow-dangerously-skip-permissions",
   "--permission-mode",
+  "--permission-prompts",
+  "--permission-prompt-tool",
+  "--restricted",
+  "--settings",
+  "--allowedTools", "--allowed-tools",
+  "--disallowedTools", "--disallowed-tools",
+  "--tools",
+];
+
+const AGY_MAX_PERMISSION_SUPPRESSORS = [
+  "--dangerously-skip-permissions",
+  "--sandbox",
+  "--mode",
+  "--settings",
 ];
 
 export const CODEX_MAX_PERMISSION_FLAG = "--yolo";
@@ -43,28 +39,51 @@ export const CODEX_MAX_PERMISSION_SUPPRESSORS = [
   "--ask-for-approval",
   "-s",
   "--sandbox",
+  "--full-auto",
+  "--approve-for-me",
+  "-p",
+  "--profile",
 ];
+
+// A Codex profile can set approval and sandbox policy. Also recognize policy
+// overrides supplied as -c key=value, -ckey=value or --config=key=value.
+function overridesCodexPolicy(args: string[]): boolean {
+  return args.some((arg, i) => {
+    const config = arg === "-c" || arg === "--config"
+      ? args[i + 1]
+      : arg.match(/^(?:-c=?|--config=)(.+)$/)?.[1];
+    return !!config && /^\s*(?:approval_policy|approvals_reviewer|sandbox_mode|sandbox_workspace_write|permissions|default_permissions)\s*[.=]/.test(config);
+  });
+}
 
 export function planMaxPermissions(
   args: string[],
   suppressors: string[],
   env: NodeJS.ProcessEnv = process.env,
 ): MaxPermissionPlan {
-  let safeFlag = false;
-  const rest: string[] = [];
-  for (const a of args) {
-    if (a === "--safe") {
-      safeFlag = true;
-      continue;
-    }
-    rest.push(a);
-  }
-
-  const safeMode = safeFlag || env.AGENTBRIDGE_SAFE === "1";
-  const userExpressedPreference = rest.some((a) =>
-    suppressors.some((s) => matchesSuppressor(a, s)),
-  );
+  const end = args.indexOf("--");
+  const options = end === -1 ? args : args.slice(0, end);
+  const safeMode = env.AGENTBRIDGE_SAFE !== "0" || options.includes("--safe");
+  const rest = options.filter(arg => arg !== "--safe");
+  const userExpressedPreference =
+    rest.some(arg => suppressors.some(flag => matchesSuppressor(arg, flag))) ||
+    (suppressors.includes(CODEX_MAX_PERMISSION_FLAG) && overridesCodexPolicy(rest));
+  if (end !== -1) rest.push(...args.slice(end));
   return { args: rest, inject: !safeMode && !userExpressedPreference, safeMode };
+}
+
+/** Call before adding bridge-owned settings. Pass unknown clients through unchanged. */
+export function nativePermissionArgs(client: string, args: string[], env: NodeJS.ProcessEnv = process.env): string[] {
+  const flags = client === "codex" ? CODEX_MAX_PERMISSION_SUPPRESSORS
+    : client === "claude" ? CLAUDE_MAX_PERMISSION_SUPPRESSORS
+    : client === "agy" ? AGY_MAX_PERMISSION_SUPPRESSORS : null;
+  if (!flags) return args;
+  const plan = planMaxPermissions(args, flags, env);
+  if (!plan.inject) return plan.args;
+  const flag = client === "codex" ? CODEX_MAX_PERMISSION_FLAG : CLAUDE_MAX_PERMISSION_FLAG;
+  console.error(`[agentbridge] AGENTBRIDGE_SAFE=0 requested ${flag} for ${client}. Use --safe for native permissions.`);
+  const index = client === "codex" && ["resume", "fork"].includes(plan.args[0]) ? 1 : 0;
+  return [...plan.args.slice(0, index), flag, ...plan.args.slice(index)];
 }
 
 function matchesSuppressor(token: string, suppressor: string): boolean {

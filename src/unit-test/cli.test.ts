@@ -449,7 +449,7 @@ describe("CLI: AgentBridge Codex resume args", () => {
   });
 });
 
-describe("CLI: buildCodexArgs --yolo positioning (max-permission default)", () => {
+describe("CLI: buildCodexArgs --yolo positioning (explicit opt-in)", () => {
   const PROXY = "ws://127.0.0.1:4501";
   const BRIDGE_YOLO = ["--enable", "tui_app_server", "--remote", PROXY, "--yolo"];
 

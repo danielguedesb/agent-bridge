@@ -375,9 +375,9 @@ describe("classifyPoll reducer — hysteresis side transitions", () => {
     const s = state(usage(), usage({ gateUtil: 92, warnUtil: 92, remaining: 8, rateLimitedUntil: NOW + 900 }));
     const { effect } = classifyPoll(INITIAL_FINGERPRINT_STATE, s, CONFIG);
     const reason = "reason" in effect ? (effect.reason ?? "") : "";
-    expect(reason).toContain("探针被限流至");
+    expect(reason).toContain("probe rate-limited until");
     expect(reason).toContain(formatBeijing(NOW + 900));
-    expect(reason).toContain("（北京时间）");
+    expect(reason).toContain("(Beijing time)");
     expect(reason).not.toContain("Z");
   });
 });

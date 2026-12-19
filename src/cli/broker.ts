@@ -13,21 +13,9 @@ import { SqliteStore } from "../backbone/store/sqlite-store";
 import { StorePskIdentityProvider } from "../backbone/identity/store-psk-identity-provider";
 import { startBrokerWeb, DEFAULT_DASHBOARD_PORT } from "../broker-web";
 import { readAuthToken, resolveDbPath } from "../collab-store";
-import { detectTailscale, localIPv4s, buildConnectionCard } from "../net-detect";
+import { detectTailscale, localIPv4s, buildConnectionCard, isTailscaleCgnat } from "../net-detect";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
-
-/**
- * True iff `host` is in the Tailscale CGNAT range 100.64.0.0/10 (second octet
- * 64–127). A bare `/^100\./` would wrongly silence the warning for PUBLIC 100.x
- * addresses (e.g. 100.0.x / 100.200.x) that are NOT Tailscale.
- */
-function isTailscaleCgnat(host: string): boolean {
-  const m = /^100\.(\d{1,3})\./.exec(host);
-  if (!m) return false;
-  const octet = Number(m[1]);
-  return octet >= 64 && octet <= 127;
-}
 
 /**
  * Normalise the bind host and decide whether to warn (§7.3). Empty → loopback (a
@@ -42,7 +30,7 @@ export function resolveBindHost(raw: string): { host: string; warning: string | 
   return {
     host,
     warning:
-      "⚠️ 绑定非 loopback 地址会把 broker 暴露给物理 LAN/WiFi。跨网请绑 Tailscale 的 100.x 地址（§7.3）。",
+      "⚠️ This bind address may expose the broker on your LAN or Wi-Fi. For remote access, use its Tailscale IP.",
   };
 }
 
@@ -57,7 +45,7 @@ function openBrowser(url: string, log: (m: string) => void): void {
   try {
     Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
   } catch (e) {
-    log(`无法自动打开浏览器：${e instanceof Error ? e.message : String(e)}`);
+    log(`Could not open browser — ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -83,12 +71,12 @@ export async function runBrokerStart(argv: string[]): Promise<void> {
   }
 
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    console.error(`无效的 --port：${port}`);
+    console.error(`Invalid --port value ${port}`);
     process.exit(1);
     return;
   }
   if (web && (!Number.isInteger(webPort) || webPort < 0 || webPort > 65535)) {
-    console.error(`无效的 --web-port：${webPort}`);
+    console.error(`Invalid --web-port value ${webPort}`);
     process.exit(1);
     return;
   }
@@ -110,13 +98,13 @@ export async function runBrokerStart(argv: string[]): Promise<void> {
     log: (m) => console.error(`[broker] ${m}`),
   });
   const bound = broker.start();
-  console.log(`AgentBridge broker 已启动，监听 ${bound.host}:${bound.port}`);
-  console.log(`协作数据库：${dbPath}`);
-  console.log("用 abg auth login 签发的 token 连接；Ctrl-C 停止。");
+  console.log(`AgentBridge broker listening on ${bound.host}:${bound.port}`);
+  console.log(`Collaboration database: ${dbPath}`);
+  console.log("Connect with a broker-issued token. Press Ctrl-C to stop.");
 
   // Graceful shutdown (§8.2): register IMMEDIATELY after bind — BEFORE the slow
   // connectivity probe / web startup below — so a SIGTERM/Ctrl-C arriving right after
-  // the "已启动" line is handled (exit 0) rather than left to the default signal (kill).
+  // the listening announcement runs our handler and exits cleanly.
   // The handler reads `webHandle` lazily; if a signal beats web startup it's a no-op.
   // db.close() checkpoints the WAL so pending_deliveries survive the restart. `once`
   // so a second signal during teardown doesn't re-enter; exit 0 even if close() rejects.
@@ -125,14 +113,14 @@ export async function runBrokerStart(argv: string[]): Promise<void> {
   const shutdown = (sig: string) => {
     if (stopping) return;
     stopping = true;
-    console.error(`[broker] ${sig} 收到，正在优雅关闭…`);
+    console.error(`[broker] Received ${sig}. Shutting down…`);
     // Ordered teardown: web first (stop accepting requests), then broker (drain in-flight WS),
     // then store (WAL checkpoint). Failures must not prevent process.exit(0).
     // ponytail: 10s force-exit is a safety valve against Bun.serve.stop() hanging;
     // upgrade to configurable --shutdown-timeout if operational needs arise.
     void (async () => {
       const forceExit = setTimeout(() => {
-        console.error("[broker] 关闭超时（10s），强制退出");
+        console.error("[broker] Shutdown timed out after 10s. Forcing exit.");
         process.exit(1);
       }, 10_000);
       try {
@@ -140,7 +128,7 @@ export async function runBrokerStart(argv: string[]): Promise<void> {
         await broker.stop();
         await store.close();
       } catch (e) {
-        console.error(`[broker] 关闭出错：${e instanceof Error ? e.message : String(e)}`);
+        console.error(`[broker] Shutdown failed — ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         clearTimeout(forceExit);
         process.exit(0);
@@ -161,7 +149,7 @@ export async function runBrokerStart(argv: string[]): Promise<void> {
       lanIps: localIPv4s(),
     });
     console.log("");
-    console.log("📡 网络可达性 / 邀请协作者：");
+    console.log("📡 Network and invitations");
     for (const line of card.lines) console.log(line);
   } catch {
     // detection is best-effort; never block broker startup
@@ -178,13 +166,13 @@ export async function runBrokerStart(argv: string[]): Promise<void> {
       const token = readAuthToken(dbPath);
       const createdBy = token ? await store.resolveToken(token) : null;
       webHandle = startBrokerWeb({ store, port: webPort, createdBy, log: (m) => console.error(`[web] ${m}`) });
-      console.log(`管理面板（仅本机）：${webHandle.url}`);
-      if (!createdBy) console.log("（未登录：面板可查看，建房需先 abg auth login）");
+      console.log(`Local dashboard: ${webHandle.url}`);
+      if (!createdBy) console.log("The dashboard is read-only. Run abg auth login before starting the broker to create rooms.");
       const isSsh = !!(process.env.SSH_CONNECTION || process.env.SSH_TTY);
       if (autoOpen && !isSsh) openBrowser(webHandle.url, (m) => console.error(`[web] ${m}`));
-      else if (isSsh) console.log("检测到 SSH 会话，未自动打开浏览器；远程访问请 SSH 端口转发或 tailscale serve 该端口。");
+      else if (isSsh) console.log("SSH session detected. Use port forwarding or tailscale serve to open the dashboard remotely.");
     } catch (e) {
-      console.error(`[web] 管理面板启动失败（不影响 broker）：${e instanceof Error ? e.message : String(e)}`);
+      console.error(`[web] Dashboard unavailable. Broker still running. ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   // Bun.serve keeps the event loop alive — the process stays up until a signal.
@@ -197,9 +185,9 @@ export async function runBroker(args: string[]): Promise<void> {
       await runBrokerStart(args.slice(1));
       break;
     default:
-      console.error(`未知的 broker 子命令：${sub ?? "(空)"}`);
+      console.error(`Unknown broker subcommand “${sub ?? "(missing)"}”`);
       console.error(
-        "用法：abg broker start [--host <ip>] [--port <n>] [--db <path>] [--web-port <n>] [--no-web] [--no-open]",
+        "Usage: abg broker start [--host <ip>] [--port <n>] [--db <path>] [--web-port <n>] [--no-web] [--no-open]",
       );
       process.exit(1);
   }

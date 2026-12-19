@@ -276,14 +276,11 @@ export async function runCodex(args: string[]) {
   // Strip `--pair <name>` first; the rest flows through to codex.
   const { pairFlag, rest } = parsePairFlag(args);
 
-  // Max-permission default (user request): TUI launches get --yolo unless
-  // --safe / AGENTBRIDGE_SAFE=1 / an explicit alias is already present.
-  // `--safe` is wrapper-owned and stripped here, before codex arg parsing.
+  // Strip --safe now, but place an opted-in --yolo after resume resolution.
   const permissionPlan = planMaxPermissions(rest, CODEX_MAX_PERMISSION_SUPPRESSORS);
   const wrapperArgs = parseAgentBridgeCodexArgs(permissionPlan.args);
 
-  // AGENTS.md is managed exclusively by `abg init`. Startup never writes or
-  // blocks on it — only nudge once on stderr if the contract is missing/stale.
+  // Classic Codex startup only checks project instructions, without rewriting them.
   const agentsContract = checkAgentsMdContract(process.cwd());
   if (!agentsContract.fresh) {
     console.error(`[agentbridge] ${agentsContract.message}`);
@@ -469,7 +466,7 @@ export async function runCodex(args: string[]) {
     yolo: permissionPlan.inject,
   });
   if (permissionPlan.inject && injectedBridgeFlags) {
-    console.error(`[agentbridge] running with ${CODEX_MAX_PERMISSION_FLAG} (default; opt out with --safe or AGENTBRIDGE_SAFE=1)`);
+    console.error(`[agentbridge] AGENTBRIDGE_SAFE=0 requested ${CODEX_MAX_PERMISSION_FLAG} for codex. Use --safe for native permissions.`);
   }
 
   // Capture the last 64KB of child stderr so the "ERROR: ..." line from

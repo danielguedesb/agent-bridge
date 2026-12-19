@@ -29,7 +29,7 @@ describe("backbone/password — room-password hashing (§11.2/§11.3)", () => {
   });
 
   test("verifyPassword: unicode + long passwords round-trip", () => {
-    const pw = "口令🔐 with spaces and 中文 " + "x".repeat(200);
+    const pw = "passphrase🔐 with spaces and accents café " + "x".repeat(200);
     expect(verifyPassword(pw, hashPassword(pw))).toBe(true);
     expect(verifyPassword(pw + "!", hashPassword(pw))).toBe(false);
   });

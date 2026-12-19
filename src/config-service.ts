@@ -22,10 +22,8 @@ const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
   pollSeconds: 300,
   budgetFreshTtlSec: 25,
   idleAdviceActivityWindowSec: 600,
-  // v3.2: pauseAt/resumeBelow are the no-burn-data FALLBACK line (the dynamic
-  // line is primary). pauseAt also floors the dynamic line (I1). Kept well below
-  // the outer quota-guard hard line (99) so the bridge pauses first and leaves
-  // wrap-up headroom; the guard 99 is the last-resort fuse.
+  // Fallback when burn data is unavailable. Leave room to finish work
+  // before the provider's limit, even if the quota estimate lags.
   pauseAt: 90,
   resumeBelow: 30,
   syncDriftPct: 10,
@@ -41,13 +39,9 @@ const DEFAULT_BUDGET_CONFIG: BudgetConfig = {
     balanced: { effort: "medium" },
     eco: { effort: "low" },
   },
-  // v3.2: pauseAt(90)/resumeBelow(30) above are now the FALLBACK gateUtil line
-  // (only used when per-window burn data is unavailable). The time-aware dynamic
-  // line below is the sole, always-on strategy — the conserve|maximize selector
-  // is gone. Burn-rate data is consumed from the guard probe.
+  // Preserve the existing config key. This sets an upper limit for the
+  // dynamic pause threshold. Unused quota never justifies starting new work.
   maximize: {
-    // Reset-point target (asymptote). 98 leaves ~2% for provider metering jitter;
-    // the bridge paces toward it, the outer guard hard line (99) is the last fuse.
     targetUtil: 98,
     reserveSlopePctPerHour: 0.4,
     reserveMaxPct: 7,
@@ -586,7 +580,7 @@ function normalizeConfig(raw: unknown): AgentBridgeConfig | null {
     },
     // A negative idleShutdownSeconds becomes a negative *1000 ms timeout, which
     // setTimeout clamps to 0 → the daemon self-shuts ~immediately after boot,
-    // before the Claude client attaches (即起即死). Floor at 1 second.
+    // before the Claude client attaches. Floor at 1 second.
     idleShutdownSeconds: normalizeBoundedInteger(
       config.idleShutdownSeconds,
       DEFAULT_CONFIG.idleShutdownSeconds,

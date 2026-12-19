@@ -22,9 +22,9 @@
  * null-directive reset so a phantom blip cannot clear the fingerprint) is
  * preserved. See budget-coordinator.test.ts for the regression baseline.
  *
- * Keep this file dependency-free beyond ./types, ./budget-gate and
- * ./budget-state; it is bundled into the plugin daemon.
+ * Keep this module free of I/O. It is bundled into the plugin daemon.
  */
+import { AGENT_LABEL, pct } from "./format-usage";
 import {
   agentCanAdmitOpen,
   agentCanResume,
@@ -34,7 +34,7 @@ import {
   resumeBlockingEpochFor,
 } from "./budget-decision";
 import type { PendingEntry } from "./pending-reader";
-import { formatBeijing } from "./format-time";
+import { BEIJING_TZ_LABEL, formatBeijing } from "./format-time";
 import type { AgentName, AgentUsage, BudgetConfig, BudgetState } from "./types";
 
 /** Active side, identical to the old pauseSide() bijection over activeSides. */
@@ -44,19 +44,6 @@ type ActivePauseSide = Exclude<PauseSide, null>;
 /** Directive-fingerprint quantum for reset epochs. Must absorb probe jitter
  * (seconds) while still distinguishing a genuine window reset (hours). */
 const RESET_FINGERPRINT_BUCKET_SEC = 600;
-
-const AGENT_LABEL: Record<AgentName, string> = {
-  claude: "Claude",
-  codex: "Codex",
-};
-
-function pct(value: number): string {
-  return `${Math.round(value * 10) / 10}%`;
-}
-
-function formatEpoch(epoch: number): string {
-  return formatBeijing(epoch);
-}
 
 /**
  * Explicit coordinator state carried between polls. `side === null` means no
@@ -223,9 +210,9 @@ function removedAgents(prevSide: PauseSide, currentSide: PauseSide): AgentName[]
 }
 
 function activeSideReason(agent: AgentName, usage: AgentUsage | null, cfg: BudgetConfig, now: number): string {
-  if (!usage) return `${AGENT_LABEL[agent]} 探测暂时不可用，保持上一轮预算干预`;
+  if (!usage) return `${AGENT_LABEL[agent]} probe unavailable, keeping the previous pause`;
   if (usage.rateLimitedUntil > now) {
-    return `${AGENT_LABEL[agent]} 探针被限流至 ${formatEpoch(usage.rateLimitedUntil)}（北京时间）`;
+    return `${AGENT_LABEL[agent]} probe rate-limited until ${formatBeijing(usage.rateLimitedUntil)} (${BEIJING_TZ_LABEL})`;
   }
   // Delegate the "why paused" text to the decision layer (dynamic-line string,
   // or the gateUtil fallback string when burn data is absent).
@@ -233,13 +220,13 @@ function activeSideReason(agent: AgentName, usage: AgentUsage | null, cfg: Budge
   if (decision.pause) return decision.reason;
   // Still in the active set but no longer tripping entry → in the hysteresis
   // exit band, holding until canAgentResume clears.
-  return `${AGENT_LABEL[agent]} gateUtil ${pct(usage.gateUtil)} 尚未满足出闸条件`;
+  return `${AGENT_LABEL[agent]} gateUtil ${pct(usage.gateUtil)} does not yet allow recovery`;
 }
 
 function interventionReason(side: PauseSide, state: BudgetState, cfg: BudgetConfig): string {
   return sideToAgents(side)
     .map((agent) => activeSideReason(agent, state.perAgent[agent], cfg, state.now))
-    .join("；");
+    .join(" · ");
 }
 
 function resumeAfterEpoch(side: PauseSide, state: BudgetState, cfg: BudgetConfig): number | null {
@@ -543,21 +530,21 @@ function admissionReason(side: PauseSide, state: BudgetState, cfg: BudgetConfig)
   return sideToAgents(side)
     .map((agent) => {
       const usage = state.perAgent[agent];
-      if (!usage) return `${AGENT_LABEL[agent]} 探测暂时不可用，保持上一轮收尾保护`;
+      if (!usage) return `${AGENT_LABEL[agent]} probe unavailable, keeping wrap-up mode`;
       // Rate-limit FIRST, mirroring activeSideReason: a rate-limited probe holds
       // the side closed via agentCanAdmitOpen (which returns false on
       // rateLimitedUntil > now) even though agentShouldAdmitClose no longer trips
       // — without this branch that hold would mislabel as the hysteresis band.
       if (usage.rateLimitedUntil > state.now) {
-        return `${AGENT_LABEL[agent]} 探针被限流至 ${formatEpoch(usage.rateLimitedUntil)}（北京时间），保持收尾保护`;
+        return `${AGENT_LABEL[agent]} probe rate-limited until ${formatBeijing(usage.rateLimitedUntil)} (${BEIJING_TZ_LABEL}), keeping wrap-up mode`;
       }
       const decision = agentShouldAdmitClose(agent, usage, cfg, state.now);
       if (decision.admitClose) return decision.reason;
       // Still closed but no longer tripping entry → in the admission exit band,
       // holding until agentCanAdmitOpen clears.
-      return `${AGENT_LABEL[agent]} 收尾保护出闸滞回带，尚未满足开闸条件`;
+      return `${AGENT_LABEL[agent]} remains within the hysteresis band for wrap-up mode`;
     })
-    .join("；");
+    .join(" · ");
 }
 
 /**

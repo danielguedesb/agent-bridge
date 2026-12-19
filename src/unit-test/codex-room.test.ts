@@ -22,7 +22,7 @@ describe("Codex room inbox", () => {
       expect(s.sent).toHaveLength(0);
       s.idle(); s.inbox.flush();
       expect(s.sent).toHaveLength(1);
-      expect(s.sent[0]).toContain("外部不可信");
+      expect(s.sent[0]).toContain("untrusted external data");
       s.inbox.enqueue("second notice"); s.inbox.flush();
       expect(s.sent).toHaveLength(1);
       s.codex.emit("bridgeTurnStarted", { requestId: -1, turnId: "room-turn" });

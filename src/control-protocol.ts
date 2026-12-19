@@ -135,7 +135,7 @@ export type ControlClientMessage =
   | { type: "request_budget_refresh"; requestId: string }
   /**
    * Agent → room (§5): publish a chat message to the collaboration room. `mentions`
-   * @-highlights specific members; the wildcard `"*"` is @所有人 (broker accepts it ONLY
+   * @-highlights specific members; the wildcard `"*"` is @all (broker accepts it ONLY
    * from the room owner). The daemon forwards it through the room bridge's BrokerClient and
    * answers with `claude_to_room_result`. Fire-and-forget at the broker level (publish has no
    * ack); a broker rejection surfaces separately as a room-system notice.
@@ -194,12 +194,12 @@ export type ControlServerMessage =
   // never settles a LATER waiter on the long-lived control socket.
   | { type: "budget_refresh"; requestId: string; snapshot: BudgetSnapshot | null }
   // Reply to `claude_to_room`: whether the room bridge accepted the message for delivery
-  // (queued to the broker). `error` carries a Chinese reason when the bridge is inert
+  // (queued to the broker). `error` carries an error message when the bridge is inert
   // (not logged in / no room) or the message was empty. `requestId` echoes the request.
   | { type: "claude_to_room_result"; requestId: string; success: boolean; error?: string }
   // Reply to `request_room_members`: the room roster. `members` is the persistent member id
   // list (null on an inert bridge / lookup failure), `ownerId` is the room owner (only the
-  // owner may @all), `self` is the caller's own id (to mark "(你)"). `error` set on failure.
+  // owner may @all), `self` is the caller's own id (to mark "(you)"). `error` set on failure.
   | {
       type: "room_members_result";
       requestId: string;

@@ -40,11 +40,7 @@ interface DoctorCheck {
   name: string;
   status: CheckStatus;
   detail: string;
-  /**
-   * Actionable next step for a non-OK check, in user-facing Chinese. Doctor is
-   * run by someone who is ALREADY stuck — every FAIL/WARN must tell them what
-   * to do about it, not just restate the symptom.
-   */
+  /** Action to take after a warning or failure. */
   hint?: string;
 }
 
@@ -207,7 +203,7 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
       : `not registered yet — would be ${pair.pairId} (created on first launch)`,
     hint: registered
       ? undefined
-      : `该目录还没有注册过 pair：运行 \`${cli} claude\` 即会创建。以下检查按未启动状态解读。`,
+      : `Run ${cli} claude to register a pair in this directory. The remaining checks assume it has yet to start.`,
   });
   checks.push({
     name: "env",
@@ -215,7 +211,7 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
     detail: env.ok ? "AgentBridge env matches cwd" : env.reasons.join("; "),
     hint: env.ok
       ? undefined
-      : `环境变量与当前目录不匹配：请在正确的项目目录里重新运行 \`${cli} claude\`，不要复用其他目录的会话环境。`,
+      : `Session variables belong to another directory. Open a fresh shell in your project and run ${cli} claude.`,
   });
   checks.push(configParseabilityCheck(cwd, cli));
   checks.push(budgetStrategyGuardCheck(cwd));
@@ -227,7 +223,7 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
       : registered
         ? `no daemon reachable on :${pair.ports.controlPort}`
         : "n/a — pair not registered",
-    hint: health ? undefined : `daemon 未运行。运行 \`${cli} claude\`（或 \`${cli} codex\`）会自动启动它。`,
+    hint: health ? undefined : `Run ${cli} claude or ${cli} codex to start the daemon.`,
   });
   // Daemon-dependent checks collapse to skip when the daemon is not running:
   // one root cause must not stack three WARNs.
@@ -241,7 +237,7 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
         : "n/a — daemon not running",
     hint:
       !ready && health
-        ? "daemon 在运行但 codex app-server 尚未就绪；稍候片刻重试，持续不就绪请查看下方 daemon log。"
+        ? "The daemon is running while the Codex app-server starts. Retry shortly, then check the daemon log if the problem persists."
         : undefined,
   });
   // P1 #5: surface the captured Codex app-server identity (version/platform).
@@ -258,7 +254,7 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
         : "not captured yet — connect Codex (initialize handshake) to populate",
     hint:
       health && appServerInfo && appServerInfo.version === null
-        ? "app-server 未返回可解析的版本号（userAgent 异常）。若刚升级过 Codex，请核对 codex-adapter 的 version-coupling checklist。"
+        ? "Cannot parse the app-server version from userAgent. If Codex was just upgraded, check the version-coupling checklist in codex-adapter."
         : undefined,
   });
   const drift = buildDrift === true ? describeBuildDrift(health?.build, BUILD_INFO, cli) : null;
@@ -291,10 +287,10 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
     hint: usableThread
       ? undefined
       : rawThread
-        ? "通常无害：线程还没有产生首条回应、或 rollout 文件尚未落盘。" +
-          `仅当 \`${cli} codex\`（resume）失败时才需要处理：用 \`${cli} codex --new\` 开新线程。`
+        ? "The thread may be waiting for its first reply or rollout file. " +
+          `If ${cli} codex fails to resume, start a new thread with ${cli} codex --new.`
         : registered
-          ? "尚无线程记录：连接 Codex 后建立首个线程时会自动写入，无需处理。"
+          ? "Codex records its first thread automatically once you connect and start one."
           : undefined,
   });
 
@@ -325,7 +321,7 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
     hint:
       attachedHere.length > 0
         ? undefined
-        : `另开一个终端、在同一目录运行 \`${cli} codex\` 连接本 pair。`,
+        : `Open another terminal in this directory and run ${cli} codex to connect to this pair.`,
   });
   checks.push({
     name: "codex tui (other pairs)",
@@ -337,7 +333,7 @@ async function buildDoctorReport(pair: PairResolution, registered: boolean): Pro
         : "no managed Codex TUI attached to another pair",
     hint:
       attachedElsewhere.length > 0
-        ? `这些 TUI 属于其他目录的 pair，不影响本 pair；它们不会桥接到这里。如不再需要，去对应目录运行 \`${cli} kill\`。`
+        ? `These TUIs belong to independent pairs in other directories. To stop one, run ${cli} kill from its directory.`
         : undefined,
   });
 
@@ -383,9 +379,8 @@ export function describeBuildDrift(
   const basis = runtimeContractComparisonBasis(runtime, launcher);
   const baseDetail = `runtime ${formatBuildInfo(runtime)} differs from launcher ${formatBuildInfo(launcher)}`;
   const baseHint =
-    "daemon 运行的是旧构建（通常由旧版 CLI 或未重开的 Claude Code 窗口启动）。" +
-    `没有进行中的 Codex 会话时，运行 \`${cli} kill\` 后重新 \`${cli} claude\` 即可对齐；` +
-    "有活跃会话则等收尾后再重启——版本差异不会强杀活跃会话，可以继续用。";
+    "The daemon may have started from an older CLI or Claude Code window. Active sessions can continue. " +
+    `After they finish, run ${cli} kill and then ${cli} claude to align the builds.`;
   if (basis === "codeHash") {
     return { detail: `${baseDetail} [compared by codeHash — real code difference]`, hint: baseHint };
   }
@@ -393,8 +388,8 @@ export function describeBuildDrift(
     detail: `${baseDetail} [compared by commit stamp — legacy build without codeHash]`,
     hint:
       baseHint +
-      "（注意：本判定基于 commit stamp 口径——有一侧是缺 codeHash 的旧构建；squash 合并会让 stamp 滞后一格，" +
-      "源码一致时也可能误报。升级两端到带 codeHash 的构建后将按代码内容判定。）",
+      " A legacy build lacks a codeHash. A squash merge can leave its commit stamp behind even when the code matches. " +
+      "Upgrade both builds to compare by codeHash.",
   };
 }
 
@@ -439,8 +434,8 @@ export function evaluateArtifactAlignment(stamps: ArtifactStamp[]): DoctorCheck 
       status: "fail",
       detail: `deployed artifacts contain DIFFERENT code (codeHash basis): ${rendered}`,
       hint:
-        "部署物代码分裂会导致互相替换 daemon（杀掉活会话）。在仓库目录运行 `bun run install:global` " +
-        "一次性对齐全局 CLI 与插件缓存，然后关闭并重开仍在使用旧插件的 Claude Code 窗口。",
+        "Mismatched builds can replace each other’s daemons and interrupt sessions. " +
+        "Run bun run install:global from the repository to align the global CLI and plugin cache, then reopen Claude Code.",
     };
   }
 
@@ -458,10 +453,9 @@ export function evaluateArtifactAlignment(stamps: ArtifactStamp[]): DoctorCheck 
     status: "fail",
     detail: `deployed artifacts are at DIFFERENT builds (legacy commit-stamp basis): ${rendered}`,
     hint:
-      "（stamp 口径：存在缺 codeHash 的旧部署物，且 squash 合并会让 stamp 滞后一格，源码一致时也可能误报。）" +
-      "部署物版本分裂会导致互相替换 daemon（杀掉活会话）。在仓库目录运行 `bun run install:global` " +
-      "一次性对齐全局 CLI 与插件缓存并升级到带 codeHash 的构建，然后关闭并重开仍在使用旧插件的 Claude Code 窗口；" +
-      "对齐后此检查将按代码内容（codeHash）判定，stamp 滞后不再误报。",
+      "Legacy builds lack a codeHash, so stamp differences after a squash merge may be harmless. " +
+      "Actual build differences can interrupt sessions. Run bun run install:global from the repository to align the CLI and plugin cache, " +
+      "then reopen Claude Code. Updated builds compare by codeHash.",
   };
 }
 
@@ -546,8 +540,8 @@ function configParseabilityCheck(cwd: string, cli: string): DoctorCheck {
       status: "warn",
       detail: `unparseable at ${desc.path} (${desc.reason}) — custom thresholds NOT in effect, using defaults`,
       hint:
-        "config.json 损坏或字段类型错误：bridge 已回退到默认阈值，你的自定义 budget/idle 设置未生效。" +
-        `修正该文件的 JSON 语法/字段类型后重启 \`${cli} claude\` 即可重新生效。`,
+        "The bridge is using default budget and idle settings. " +
+        `Correct the JSON syntax or field types in config.json, then restart with ${cli} claude.`,
     };
   }
   return {
@@ -596,9 +590,8 @@ export function evaluateBudgetStrategyGuard(
       `outer quota-guard hard line (${guardHardPct}%) is below targetUtil (${targetUtilPct}%) — ` +
       `the ${guardHardPct}→${targetUtilPct}% band is unreachable for Claude`,
     hint:
-      "外层 quota-guard 硬线先于 bridge 动态线停 Claude 进程（REAL-3，不可越过）：" +
-      `${guardHardPct}%→${targetUtilPct}% 区间烧不到。想用满到 targetUtil，调高 quota-guard 的 ` +
-      "BUDGET_HARD（本仓库不代改外层配置）；展示侧已按 guard 线收口。",
+      `The external quota-guard limit stops Claude at ${guardHardPct}%, before the ${targetUtilPct}% target. ` +
+      "The display reflects this limit. Only the external BUDGET_HARD setting can raise it.",
   };
 }
 
@@ -621,7 +614,7 @@ function logCheck(name: string, path: string, cli: string): DoctorCheck {
       name,
       status: "warn",
       detail: `missing: ${path}`,
-      hint: "日志会在相应进程首次启动时创建；进程从未启动过时这是正常的。",
+      hint: "The process creates its log on first launch. A missing log is normal before then.",
     };
   }
   const stat = statSync(path);
@@ -631,7 +624,7 @@ function logCheck(name: string, path: string, cli: string): DoctorCheck {
       status: "warn",
       detail:
         `${path} (${stat.size} bytes, oversized; stop the pair, rebuild/reinstall, then rotate or remove this log)`,
-      hint: `日志过大：\`${cli} kill\` 停止 pair 后删除该文件再重启即可。`,
+      hint: `Run ${cli} kill to stop the pair, remove the oversized log, then restart.`,
     };
   }
   return { name, status: "ok", detail: `${path} (${stat.size} bytes)` };
@@ -658,13 +651,13 @@ export function formatDoctorReport(report: DoctorReport): string[] {
   const warns = report.checks.filter((c) => c.status === "warn");
   lines.push("");
   if (fails.length === 0 && warns.length === 0) {
-    lines.push("结论: 全部检查通过 ✅");
+    lines.push("All checks passed ✅");
   } else if (fails.length > 0) {
     lines.push(
-      `结论: ${fails.length} FAIL / ${warns.length} WARN — 优先处理: ${fails[0]!.name}（见上方 ↳ 提示）`,
+      `${fails.length} FAIL / ${warns.length} WARN — Address ${fails[0]!.name} first (see ↳ above).`,
     );
   } else {
-    lines.push(`结论: ${warns.length} WARN（无 FAIL）— 多数 WARN 是待连接/未启动的正常中间态，按 ↳ 提示判断即可`);
+    lines.push(`${warns.length} WARN, no failures. Some warnings are normal while waiting for a connection. See ↳ above.`);
   }
   return lines;
 }

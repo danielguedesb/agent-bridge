@@ -18,23 +18,12 @@ If `.agentbridge/config.json` is missing, create it with this default template:
 ```json
 {
   "version": "1.0",
-  "daemon": {
-    "port": 4500,
+  "codex": {
+    "appPort": 4500,
     "proxyPort": 4501
   },
-  "agents": {
-    "claude": {
-      "role": "Reviewer, Planner",
-      "mode": "push"
-    },
-    "codex": {
-      "role": "Implementer, Executor"
-    }
-  },
-  "markers": ["IMPORTANT", "STATUS", "FYI"],
   "turnCoordination": {
-    "attentionWindowSeconds": 15,
-    "busyGuard": true
+    "attentionWindowSeconds": 15
   },
   "idleShutdownSeconds": 30
 }
@@ -45,26 +34,12 @@ If `.agentbridge/collaboration.md` is missing, create it with this default templ
 ```markdown
 # Collaboration Rules
 
-## Roles
-- Claude: Reviewer, Planner, Hypothesis Challenger
-- Codex: Implementer, Executor, Reproducer/Verifier
-
-## Thinking Patterns
-- Analytical/review tasks: Independent Analysis & Convergence
-- Implementation tasks: Architect -> Builder -> Critic
-- Debugging tasks: Hypothesis -> Experiment -> Interpretation
-
-## Communication
-- Use explicit phrases: "My independent view is:", "I agree on:", "I disagree on:", and "Current consensus:"
-- Tag messages with [IMPORTANT], [STATUS], or [FYI]
-
-## Review Process
-- Cross-review: author never reviews their own code
-- All changes go through feature/fix branches + PR
-- Merge via squash merge
+Use the AgentBridge section in AGENTS.md or CLAUDE.md for coordination.
+The unit receiving the task drives it unless the user chooses another driver.
+Assign separate file scopes based on current capabilities. Reviewers are read-only.
 
 ## Custom Rules
 <!-- Add project-specific collaboration rules here -->
 ```
 
-When you finish, briefly summarize what changed and point the user to the two files you updated.
+When you finish, summarize the changes and list the files you updated.

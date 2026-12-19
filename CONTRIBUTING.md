@@ -12,7 +12,7 @@ while you keep full ownership of your own contributions.
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) v1.0+
+- [Bun](https://bun.sh) v1.3.11+ (use the pinned version for release builds)
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) v2.1.80+
 - [Codex CLI](https://github.com/openai/codex)
 
@@ -20,6 +20,7 @@ while you keep full ownership of your own contributions.
 
 ```bash
 bun install
+bun run build:cli
 bun link    # Makes the 'agentbridge' command available globally
 ```
 
@@ -72,7 +73,7 @@ Both must pass. If your change affects the local bridge flow, add manual reprodu
 - Explain the user-visible change and the reason for it.
 - Include validation results from `bun run typecheck` and `bun test src/`.
 - Link related issues when applicable.
-- Update `README.md` and `README.zh-CN.md` together when setup or usage changes.
+- Update `README.md` and the relevant user guides when setup or usage changes.
 
 ## Code Style
 

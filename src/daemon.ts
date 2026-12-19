@@ -63,7 +63,8 @@ import { ConnectionSession, type ControlSocketData } from "./connection-session"
 import { AgentRegistry } from "./agent-registry";
 import { RoomManager } from "./room-manager";
 import { startRoomBridge, type RoomBridgeHandle } from "./room-bridge";
-import { CodexRoomInbox, callRoomTool } from "./codex-room";
+import { TeamConnection } from "./team/tools";
+import { CodexRoomInbox, callRoomTool, roomToolResult } from "./codex-room";
 
 const stateDir = new StateDirResolver();
 stateDir.ensure();
@@ -134,6 +135,10 @@ const DAEMON_NONCE = randomUUID();
 const DAEMON_STARTED_AT = Date.now();
 
 const codex = new CodexAdapter(CODEX_APP_PORT, CODEX_PROXY_PORT, stateDir.logFile);
+const codexTeam = new TeamConnection(stateDir.dir, "codex", log);
+codex.configureTeamTools(async (name, args, valid) =>
+  roomToolResult(true, await codexTeam.call(name, args as Record<string, unknown>, valid)),
+);
 const attachCmd = `codex --enable tui_app_server --remote ${codex.proxyUrl}`;
 
 let controlServer: ReturnType<typeof Bun.serve> | null = null;
@@ -495,21 +500,21 @@ function budgetPauseGateError(): string {
   // v2.4 side-aware semantics) — the error wording reflects that, and the
   // resume estimate is advisory only (an early weekly refresh releases sooner).
   const snapshot = budgetCoordinator?.getSnapshot() ?? null;
-  const reason = snapshot?.pauseReason ?? "Codex 侧额度接近耗尽";
+  const reason = snapshot?.pauseReason ?? "Codex quota is nearly exhausted";
   const resumeAt = snapshot?.resumeAfterEpoch
-    ? `${formatBeijing(snapshot.resumeAfterEpoch)}（北京时间）`
+    ? `${formatBeijing(snapshot.resumeAfterEpoch)} (Beijing time)`
     : null;
   const sideHint = snapshot?.pauseSide === "both"
-    ? "双侧额度均已耗尽，请写 checkpoint 等待刷新"
-    : "你可继续 solo 推进可独立部分，并写 checkpoint 标注分工断点";
+    ? "Both quotas are exhausted. Save a checkpoint and wait for the reset"
+    : "Continue independent work and record the handoff in a checkpoint";
   // v3.2: the gate reopens per-window (dynamic line − hysteresis, or window
   // reset), not at resumeBelow — the dynamic line is the sole strategy.
-  const reopenText = `Codex 侧各窗口 util 回落至动态暂停线 − ${BUDGET_CONFIG.maximize.resumeHysteresisPct}% 以下或对应窗口刷新后闸门自动放开`;
+  const reopenText = `The gate reopens when each affected Codex window resets or falls below the dynamic pause threshold minus ${BUDGET_CONFIG.maximize.resumeHysteresisPct}%`;
   return (
-    `预算暂停（闸门关闭），已拒绝转发：${reason}。` +
+    `Budget pause (gate closed). Message declined. ${reason}. ` +
     reopenText +
-    (resumeAt ? `（预计恢复 ${resumeAt}，以实测为准；提前刷新会更早解除）` : "") +
-    `。收到 RESUME 通知前请勿重试向 Codex 发送 reply；${sideHint}。`
+    (resumeAt ? ` (estimated reset at ${resumeAt}, subject to actual usage)` : "") +
+    `. Wait for RESUME before retrying a reply to Codex. ${sideHint}.`
   );
 }
 
@@ -528,19 +533,19 @@ function budgetAdmissionGateError(
   quotaExhausted: boolean,
 ): string {
   const resetAt = windowResetEpoch > 0
-    ? `${formatBeijing(windowResetEpoch)}（北京时间）`
-    : "未知";
+    ? `${formatBeijing(windowResetEpoch)} (Beijing time)`
+    : "unknown";
   const quota = BUDGET_CONFIG.maximize.wrapUpQuota;
   if (quotaExhausted) {
     return (
-      `额度窗口收尾保护中（admission-closed）：本窗口 wrap-up 配额（每窗口 ${quota} 个）已用尽，已拒绝转发。` +
-      `请勿再派新任务；写 checkpoint，等额度窗口刷新（约 ${resetAt}）后再继续。`
+      `Message declined (admission-closed). All ${quota} wrap-up requests for this window have been used. ` +
+      `Save a checkpoint. Wait for the quota reset (around ${resetAt}) before sending more work.`
     );
   }
   return (
-    `额度窗口收尾保护中（admission-closed）：仅接收收尾类注入，已拒绝该新任务。` +
-    `如需把当前协作收尾到 checkpoint，可用 reply 带 wrap_up=true 重发（本窗口还剩 ${wrapUpLeft} 个收尾配额）；steer 修正不受限。` +
-    `新任务请等额度窗口刷新（约 ${resetAt}）后再派。`
+    `New task declined (admission-closed). Only wrap-up requests are accepted. ` +
+    `To reach a checkpoint, resend with wrap_up=true (${wrapUpLeft} remaining). Mid-turn steer corrections are unrestricted. ` +
+    `Wait for the quota reset (around ${resetAt}) before sending new work.`
   );
 }
 
@@ -630,9 +635,9 @@ function evaluateInjectionBudgetGate(
  * resume. Deliberately self-describing as system-initiated and "no reply needed".
  */
 const CHECKPOINT_BATON_PROMPT =
-  "【预算协调 · 系统发起】账号级额度即将耗尽，闸门已关闭。这是本额度窗口唯一一次系统提醒：" +
-  "请立即把当前进度写入 checkpoint（.agent/checkpoint.md：任务 / 已完成 / 进行中断点 / 下一步 / 关键决策与约束），" +
-  "然后停手等待额度窗口刷新；刷新前不要再开新任务。此为系统提醒，无需回复 Claude。";
+  "Budget coordination system reminder. Account quota is nearly exhausted and the gate is closed. " +
+  "Save a checkpoint now in .agent/checkpoint.md with Task, Completed, Work in progress, Next steps, Decisions and constraints. " +
+  "Stop and wait for the quota reset before starting any new tasks. No reply to Claude is needed.";
 
 /**
  * v3 P3 (§3.2, REAL-2): fire the closed-state checkpoint baton at most ONCE per
@@ -1024,6 +1029,8 @@ codex.on("ready", (threadId: string) => {
 });
 
 codex.on("threadChanged", (event: { threadId: string; previousThreadId: string | null; reason: string }) => {
+  codexTeam.disconnect();
+  if (codex.hasTeamTools && tuiConnectionState.snapshot().tuiConnected) codexTeam.connect();
   // Tier overrides are sticky PER THREAD — the new thread runs at defaults.
   budgetCoordinator?.resetAppliedTier();
   broadcastStatus();
@@ -1050,12 +1057,14 @@ codex.on("threadChanged", (event: { threadId: string; previousThreadId: string |
 
 codex.on("tuiConnected", (connId: number) => {
   tuiConnectionState.handleTuiConnected(connId);
+  if (codex.hasTeamTools) codexTeam.connect();
   cancelIdleShutdown();
   log(`Codex TUI connected (conn #${connId})`);
   broadcastStatus();
 });
 
 codex.on("tuiDisconnected", (connId: number) => {
+  codexTeam.disconnect();
   tuiConnectionState.handleTuiDisconnected(connId);
   log(`Codex TUI disconnected (conn #${connId})`);
   broadcastStatus();
@@ -1067,6 +1076,7 @@ codex.on("error", (err: Error) => {
 });
 
 codex.on("exit", (code: number | null) => {
+  codexTeam.disconnect();
   log(`Codex process exited (code ${code})`);
   // Distinguish "a previously-healthy Codex died" from "a still-booting Codex was
   // killed by cleanupAfterFailedStart() during an in-progress boot retry". The state
@@ -1478,10 +1488,8 @@ async function handleClaudeToCodex(
   }
 
   const requireReply = !!message.requireReply;
-  // The static bridge contract (markers / git-forbidden / role guidance) now
-  // lives in AGENTS.md (injected by `abg init`), so it is no longer appended to
-  // every message — appending it polluted every Codex turn and the thread title.
-  // Only the DYNAMIC reply-required instruction is appended, on demand.
+  // Only an explicit reply request changes the message. The classic adapter
+  // supplies the routing rules separately to keep thread titles clean.
   let contentToSend = message.message.content;
   if (requireReply) {
     contentToSend += REPLY_REQUIRED_INSTRUCTION;
@@ -1939,7 +1947,7 @@ async function handleRequestBudgetRefresh(ws: ServerWebSocket<ControlSocketData>
 /**
  * Agent → room (§5): forward a chat message to the room bridge, which queues it to the broker
  * (the broker enforces @all owner-only + re-stamps the sender). An absent / inert bridge (not
- * logged in / no room) → success:false with a Chinese reason, so the tool tells the agent why.
+ * logged in / no room) → success:false with an error message, so the tool tells the agent why.
  */
 async function handleClaudeToRoom(
   ws: ServerWebSocket<ControlSocketData>,
@@ -1952,7 +1960,7 @@ async function handleClaudeToRoom(
       type: "claude_to_room_result",
       requestId,
       success: false,
-      error: "未接入房间（room bridge 未启动）",
+      error: "No active room bridge.",
     });
     return;
   }
@@ -1979,7 +1987,7 @@ async function handleRequestRoomMembers(ws: ServerWebSocket<ControlSocketData>, 
       members: null,
       ownerId: null,
       self: null,
-      error: "未接入房间（room bridge 未启动）",
+      error: "No active room bridge.",
     });
     return;
   }
@@ -1992,7 +2000,7 @@ async function handleRequestRoomMembers(ws: ServerWebSocket<ControlSocketData>, 
         members: null,
         ownerId: null,
         self: null,
-        error: "未接入房间（未登录或当前目录未映射到房间）",
+        error: "No room connection. Sign in and map this directory to a room.",
       });
       return;
     }
@@ -2011,7 +2019,7 @@ async function handleRequestRoomMembers(ws: ServerWebSocket<ControlSocketData>, 
       members: null,
       ownerId: null,
       self: null,
-      error: `房间名单获取失败：${e?.message ?? e}`,
+      error: `Could not fetch room members: ${e?.message ?? e}`,
     });
   }
 }
@@ -2406,6 +2414,7 @@ function shutdown(reason: string, exitCode = 0) {
   clearPendingClaudeDisconnect(`daemon shutdown (${reason})`);
   controlServer?.stop();
   controlServer = null;
+  codexTeam.disconnect();
   codex.stop();
   roomBridge?.stop();
   codexRoomInbox.stop();

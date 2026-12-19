@@ -36,7 +36,7 @@ export async function runBudget(args: string[]) {
     if (json) {
       console.log(JSON.stringify({ ok: false, error: "pair_not_registered" }));
     } else {
-      console.error(`该目录尚无 pair，先运行 ${cli} claude`);
+      console.error(`No pair in this directory yet. Run ${cli} claude first.`);
     }
     process.exit(1);
     return;
@@ -48,8 +48,8 @@ export async function runBudget(args: string[]) {
       console.log(JSON.stringify({ ok: false, pairId: pair.pairId, error: "daemon_unreachable" }));
     } else {
       console.error(
-        `AgentBridge daemon 未运行（pair ${pair.pairId}，控制端口 ${pair.ports.controlPort}）。` +
-          `先运行 \`${cli} claude\` 启动会话。`,
+        `Cannot reach the AgentBridge daemon for pair ${pair.pairId} on control port ${pair.ports.controlPort}. ` +
+          `Run ${cli} claude to start a session.`,
       );
     }
     process.exit(1);

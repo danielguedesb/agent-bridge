@@ -115,7 +115,7 @@ describe("budget command", () => {
     const result = await captureBudget([]);
 
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("该目录尚无 pair，先运行 abg claude");
+    expect(result.stderr).toContain("No pair in this directory yet. Run abg claude first.");
     expect(result.exitCode).toBe(1);
     expect(result.fetchCalls).toBe(0);
     expect(listPairs(base)).toEqual([]);

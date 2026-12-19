@@ -1,18 +1,9 @@
-/**
- * Beijing-time (UTC+8 / Asia/Shanghai) formatting for ALL user-facing budget
- * timestamps.
- *
- * The user reads budget output in Beijing time, so every reset/resume timestamp
- * the bridge renders (get_budget text, budget coordination notices, pause /
- * admission gate errors) MUST go through here — never `toISOString()` (UTC) or
- * `getHours()` (host-local, wrong on a non-Beijing host). This is enforced in
- * code, not by per-session memory, so it holds in every project.
- */
+/** Keep budget timestamps consistent across hosts, including the CLI and MCP tools. */
 
 const BEIJING_TZ = "Asia/Shanghai";
 
 /** Short label callers can append once per surface to disambiguate. */
-export const BEIJING_TZ_LABEL = "北京时间";
+export const BEIJING_TZ_LABEL = "Beijing time";
 
 function parts(
   epochSeconds: number,
@@ -31,14 +22,14 @@ function parts(
 }
 
 /**
- * Format an epoch (seconds) as 「YYYY-MM-DD HH:MM」 in Beijing time. Returns
- * 「未知」 for missing/invalid input. No timezone suffix — callers add the
- * `北京时间` label once per surface so repeated timestamps stay readable.
+ * Format an epoch (seconds) as `YYYY-MM-DD HH:MM` in Beijing time. Returns
+ * `unknown` for missing/invalid input. No timezone suffix — callers add the
+ * `Beijing time` label once per surface so repeated timestamps stay readable.
  */
 export function formatBeijing(epochSeconds: number | null | undefined): string {
-  if (!epochSeconds || epochSeconds <= 0) return "未知";
+  if (!epochSeconds || epochSeconds <= 0) return "unknown";
   const d = new Date(epochSeconds * 1000);
-  if (Number.isNaN(d.getTime())) return "未知";
+  if (Number.isNaN(d.getTime())) return "unknown";
   const p = parts(epochSeconds, {
     year: "numeric",
     month: "2-digit",
@@ -46,15 +37,15 @@ export function formatBeijing(epochSeconds: number | null | undefined): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-  // en-CA yields ISO-ish 「2026-06-18」 for the date part; recompose explicitly.
+  // en-CA yields ISO-ish `2026-06-18` for the date part; recompose explicitly.
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
 }
 
-/** Format an epoch (seconds) as a Beijing-time wall clock 「HH:MM」. */
+/** Format an epoch (seconds) as a Beijing-time wall clock `HH:MM`. */
 export function formatBeijingClock(epochSeconds: number | null | undefined): string {
-  if (!epochSeconds || epochSeconds <= 0) return "未知";
+  if (!epochSeconds || epochSeconds <= 0) return "unknown";
   const d = new Date(epochSeconds * 1000);
-  if (Number.isNaN(d.getTime())) return "未知";
+  if (Number.isNaN(d.getTime())) return "unknown";
   const p = parts(epochSeconds, { hour: "2-digit", minute: "2-digit" });
   return `${p.hour}:${p.minute}`;
 }

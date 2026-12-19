@@ -47,6 +47,7 @@ class CliE2EHarness {
   readonly env: NodeJS.ProcessEnv;
 
   private readonly trackedProcesses: TrackedProcess[] = [];
+  private heldTuiPid: number | null = null;
   private readonly portReservations: PortReservation[];
   private daemonPortReservations: PortReservation[];
   private daemonPortReleasePromise: Promise<void> | null = null;
@@ -147,8 +148,7 @@ class CliE2EHarness {
       AGENTBRIDGE_BASE_DIR: undefined,
       AGENTBRIDGE_PAIR_ID: undefined,
       AGENTBRIDGE_PAIR_NAME: undefined,
-      // The persistent max-permission opt-out must not leak in from the
-      // developer's shell — the argv assertions expect the injected defaults.
+      // Isolate native permission defaults from the developer's shell.
       AGENTBRIDGE_SAFE: undefined,
       AGENTBRIDGE_MANUAL: "1",
       AGENTBRIDGE_STATE_DIR: stateDir,
@@ -209,6 +209,26 @@ class CliE2EHarness {
     });
   }
 
+  async startHeldCodex() {
+    const codexProc = await this.spawnCli(["codex"], { AGENTBRIDGE_CODEX_SHIM_HOLD_MS: "30000" });
+    await this.waitForHealth();
+    // The wrapper writes its child's PID before installing signal handlers.
+    // Wait for this specific shim to start running with the expected proxy.
+    await waitFor(() => {
+      const pid = this.readTuiPid();
+      return pid !== null && this.readShimCalls("codex").some(call =>
+        call.pid === pid && call.args.includes(`ws://127.0.0.1:${this.proxyPort}`),
+      );
+    }, 80, 50);
+
+    const tuiPid = this.readTuiPid();
+    if (tuiPid === null) throw new Error("Codex exited before the shutdown test");
+    // Retain the identity for cleanup even when a test unlinks the PID file.
+    this.heldTuiPid = tuiPid;
+    expect(isProcessAlive(tuiPid)).toBe(true);
+    return { codexProc, tuiPid };
+  }
+
   async spawnBridge(): Promise<TrackedProcess> {
     await this.releaseDaemonPortReservations();
     return this.spawnProcess(process.execPath, ["run", BRIDGE_PATH], {
@@ -246,7 +266,7 @@ class CliE2EHarness {
     );
   }
 
-  readShimCalls(command: "claude" | "codex"): Array<{ args: string[]; cwd: string }> {
+  readShimCalls(command: "claude" | "codex"): Array<{ args: string[]; cwd: string; pid: number }> {
     const logPath = join(this.shimLogDir, `${command}.jsonl`);
     return readJsonLines(logPath);
   }
@@ -288,7 +308,7 @@ class CliE2EHarness {
       await stopProcess(proc);
     }
 
-    const tuiPid = this.readTuiPid();
+    const tuiPid = this.readTuiPid() ?? this.heldTuiPid;
     if (tuiPid && isProcessAlive(tuiPid)) {
       try {
         process.kill(tuiPid, "SIGKILL");
@@ -454,9 +474,22 @@ describe("E2E: CLI surface", () => {
       expect(invocations[0]?.args).toEqual([
         "--dangerously-load-development-channels",
         "plugin:agentbridge@agentbridge",
-        // Max-permission default (opt out: --safe / AGENTBRIDGE_SAFE=1).
-        "--dangerously-skip-permissions",
         "--resume",
+      ]);
+    });
+  });
+
+  test("agentbridge claude honors operator opt-in, --safe and explicit native flags", async () => {
+    await withHarness(async (harness) => {
+      const optIn = { AGENTBRIDGE_SAFE: "0" };
+      for (const args of [[], ["--safe"], ["--permission-mode", "plan"]]) {
+        const result = await harness.runCliWithEnv(["claude", ...args], optIn);
+        expect(result.code).toBe(0);
+      }
+      const invocations = harness.readShimCalls("claude")
+        .filter((entry) => entry.args[0] === "--dangerously-load-development-channels");
+      expect(invocations.map(({ args }) => args.slice(2))).toEqual([
+        ["--dangerously-skip-permissions"], [], ["--permission-mode", "plan"],
       ]);
     });
   });
@@ -503,10 +536,23 @@ describe("E2E: CLI surface", () => {
         "tui_app_server",
         "--remote",
         `ws://127.0.0.1:${harness.proxyPort}`,
-        // Max-permission default (opt out: --safe / AGENTBRIDGE_SAFE=1).
-        "--yolo",
         "--model",
         "o3",
+      ]);
+    });
+  }, 20000);
+
+  test("agentbridge codex honors operator opt-in, --safe and explicit native flags", async () => {
+    await withHarness(async (harness) => {
+      const optIn = { AGENTBRIDGE_SAFE: "0" };
+      for (const args of [[], ["--safe"], ["--sandbox", "read-only"]]) {
+        const result = await harness.runCliWithEnv(["codex", ...args], optIn);
+        expect(result.code).toBe(0);
+      }
+      const invocations = harness.readShimCalls("codex")
+        .filter((entry) => entry.args[0] === "--enable");
+      expect(invocations.map(({ args }) => args.slice(4))).toEqual([
+        ["--yolo"], [], ["--sandbox", "read-only"],
       ]);
     });
   }, 20000);
@@ -548,8 +594,6 @@ describe("E2E: CLI surface", () => {
         "tui_app_server",
         "--remote",
         `ws://127.0.0.1:${harness.proxyPort}`,
-        // Max-permission default (opt out: --safe / AGENTBRIDGE_SAFE=1).
-        "--yolo",
         "--profile",
         "default",
       ]);
@@ -583,22 +627,12 @@ describe("E2E: CLI surface", () => {
 
   test("agentbridge kill stops daemon, cleans state, and writes killed sentinel", async () => {
     await withHarness(async (harness) => {
-      const codexProc = await harness.spawnCli(
-        ["codex"],
-        { AGENTBRIDGE_CODEX_SHIM_HOLD_MS: "30000" },
-      );
-      await harness.waitForHealth();
-      await waitFor(() => harness.readTuiPid() !== null, 80, 50);
-
+      const { codexProc, tuiPid } = await harness.startHeldCodex();
       const pid = harness.readPid();
-      const tuiPid = harness.readTuiPid();
       expect(pid).not.toBeNull();
-      expect(tuiPid).not.toBeNull();
       expect(pid && isProcessAlive(pid)).toBe(true);
-      expect(tuiPid && isProcessAlive(tuiPid)).toBe(true);
 
       const result = await harness.runCli(["kill"]);
-
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("AgentBridge stopped.");
       // The restart hint echoes the invocation name (cliInvocationName); the
@@ -606,7 +640,7 @@ describe("E2E: CLI surface", () => {
       // published name → the "abg" fallback.
       expect(result.stdout).toContain("Please restart Claude Code (`abg claude`), switch to a new conversation, or run `/resume` to fully disconnect.");
       await waitFor(() => (pid ? !isProcessAlive(pid) : true), 60, 50);
-      await waitFor(() => (tuiPid ? !isProcessAlive(tuiPid) : true), 60, 50);
+      await waitFor(() => !isProcessAlive(tuiPid), 60, 50);
       await waitFor(() => codexProc.child.exitCode !== null, 60, 50);
       expect(existsSync(join(harness.stateDir, "daemon.pid"))).toBe(false);
       expect(existsSync(join(harness.stateDir, "codex-tui.pid"))).toBe(false);
@@ -617,23 +651,13 @@ describe("E2E: CLI surface", () => {
 
   test("agentbridge kill reaps a managed Codex TUI even when its pid file is missing", async () => {
     await withHarness(async (harness) => {
-      const codexProc = await harness.spawnCli(
-        ["codex"],
-        { AGENTBRIDGE_CODEX_SHIM_HOLD_MS: "30000" },
-      );
-      await harness.waitForHealth();
-      await waitFor(() => harness.readTuiPid() !== null, 80, 50);
-
-      const tuiPid = harness.readTuiPid();
-      expect(tuiPid).not.toBeNull();
-      expect(tuiPid && isProcessAlive(tuiPid)).toBe(true);
-
+      const { codexProc, tuiPid } = await harness.startHeldCodex();
       unlinkSync(join(harness.stateDir, "codex-tui.pid"));
 
       const result = await harness.runCli(["kill"]);
 
       expect(result.code).toBe(0);
-      await waitFor(() => (tuiPid ? !isProcessAlive(tuiPid) : true), 80, 50);
+      await waitFor(() => !isProcessAlive(tuiPid), 80, 50);
       await waitFor(() => codexProc.child.exitCode !== null, 80, 50);
       expect(existsSync(join(harness.stateDir, "codex-tui.pid"))).toBe(false);
     });
@@ -641,21 +665,12 @@ describe("E2E: CLI surface", () => {
 
   test("agentbridge codex kills its child before exiting on SIGTERM", async () => {
     await withHarness(async (harness) => {
-      const codexProc = await harness.spawnCli(
-        ["codex"],
-        { AGENTBRIDGE_CODEX_SHIM_HOLD_MS: "30000" },
-      );
-      await harness.waitForHealth();
-      await waitFor(() => harness.readTuiPid() !== null, 80, 50);
+      const { codexProc, tuiPid } = await harness.startHeldCodex();
+      expect(codexProc.child.kill("SIGTERM")).toBe(true);
 
-      const tuiPid = harness.readTuiPid();
-      expect(tuiPid).not.toBeNull();
-      expect(tuiPid && isProcessAlive(tuiPid)).toBe(true);
-
-      codexProc.child.kill("SIGTERM");
-
-      await waitFor(() => codexProc.child.exitCode !== null, 80, 50);
-      await waitFor(() => (tuiPid ? !isProcessAlive(tuiPid) : true), 80, 50);
+      await waitFor(() => hasExited(codexProc.child), 80, 50);
+      expect(codexProc.child.exitCode).toBe(143);
+      expect(isProcessAlive(tuiPid)).toBe(false);
       expect(existsSync(join(harness.stateDir, "codex-tui.pid"))).toBe(false);
     });
   }, 20000);
@@ -1332,14 +1347,19 @@ async function waitForExit(proc: TrackedProcess, timeoutMs: number): Promise<Run
   });
 }
 
+function hasExited(child: ChildProcess): boolean {
+  // A signal exit leaves exitCode null. Its exit event will never fire again.
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 async function stopProcess(proc: TrackedProcess | null): Promise<void> {
-  if (!proc || proc.child.exitCode !== null) {
+  if (!proc || hasExited(proc.child)) {
     return;
   }
 
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
-      if (proc.child.exitCode === null) {
+      if (!hasExited(proc.child)) {
         try {
           proc.child.kill("SIGKILL");
         } catch {}
@@ -1377,7 +1397,9 @@ async function waitFor(
 
 async function reservePort(): Promise<PortReservation> {
   return new Promise((resolve, reject) => {
-    const server = createServer();
+    // A Claude preflight probes the reserved port before a daemon exists.
+    // Reject connections immediately so health checks and cleanup cannot hang.
+    const server = createServer((socket) => socket.destroy());
 
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -1516,7 +1538,7 @@ mkdirSync(dirname(logPath), { recursive: true });
 const args = process.argv.slice(2);
 appendFileSync(
   logPath,
-  JSON.stringify({ args, cwd: process.cwd() }) + "\\n",
+  JSON.stringify({ args, cwd: process.cwd(), pid: process.pid }) + "\\n",
   "utf-8",
 );
 

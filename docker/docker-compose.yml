@@ -1,11 +1,9 @@
-# Multi-machine broker simulation (§13 cross-machine slice).
+# Legacy multi-machine broker simulation (predates room membership checks).
+# For the current six-client scenario, run bash docker/run-acceptance.sh.
 #
 #   provision → issues a PSK token into the shared collab DB
 #   broker    → the always-on control-plane broker (one "server machine")
 #   subscriber/publisher → two "agent machines" exchanging an event over the broker
-#
-# Run:  docker compose -f docker/docker-compose.yml up --build --abort-on-container-exit
-# Pass: the `subscriber` container prints `SIM_OK` and exits 0.
 #
 # NOTE: the containers share a /data volume only to distribute the token + DB for
 # the sim; in a real deployment the token is distributed out of band and each

@@ -30,7 +30,7 @@ describe("abg broker start — graceful shutdown (§8.2)", () => {
     await new Promise<void>((resolve, reject) => {
       const to = setTimeout(() => reject(new Error("broker did not start in time")), 8000);
       child.stdout.on("data", (d: Buffer) => {
-        if (String(d).includes("已启动")) {
+        if (String(d).includes("AgentBridge broker listening on")) {
           clearTimeout(to);
           resolve();
         }

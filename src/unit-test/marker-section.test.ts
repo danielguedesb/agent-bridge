@@ -65,6 +65,35 @@ describe("upsertMarkedSection", () => {
     expect(result).toContain("New block");
   });
 
+  test("leaves inline, quoted and indented examples untouched", () => {
+    for (const example of [
+      `Use \`${START}\` and \`${END}\` to mark instructions.`,
+      `Example: ${START}\nKeep this\n${END}`,
+      `${START}\nKeep this\n${END} is the closing marker.`,
+      `> ${START}\n> Keep this\n> ${END}`,
+      `    ${START}\n    Keep this\n    ${END}`,
+    ]) {
+      expect(() => upsertMarkedSection(example, SECTION_ID, "NEW")).toThrow(/Malformed .* markers/);
+    }
+  });
+
+  test("rejects markers inside backtick and tilde fences, including nested examples", () => {
+    for (const opening of ["```markdown", "  ~~~md", "````\n```", "~~~~\n~~~", "~~~\n```"]) {
+      const example = `${opening}\r\n${START}\r\nKeep this\r\n${END}\r\n${opening.trim().slice(0, 3)}`;
+      expect(() => upsertMarkedSection(example, SECTION_ID, "NEW")).toThrow(/Malformed .* markers/);
+    }
+    expect(() => upsertMarkedSection("```\nunfinished", SECTION_ID, "NEW")).toThrow(/unfinished/);
+  });
+
+  test("updates standalone markers after a closed example and preserves the BOM and CRLF", () => {
+    for (const prefix of ["\uFEFF", "  ~~~md\r\nexample\r\n~~~~  \r\n", "```js\r\nfoo()\r\n```\r\n"]) {
+      const original = `${prefix}${START}\r\nold\r\n${END}\r\nFooter`;
+      const updated = upsertMarkedSection(original, SECTION_ID, "NEW");
+      expect(updated).toBe(`${prefix}${START}\r\nNEW\r\n${END}\r\nFooter`);
+      expect(upsertMarkedSection(updated, SECTION_ID, "NEW")).toBe(updated);
+    }
+  });
+
   test("malformed: orphan start marker → throws instead of silently appending", () => {
     // User manually deleted the end marker. A naive append would create a second
     // start marker, and the next call would splice out content in between.

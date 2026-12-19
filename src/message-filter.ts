@@ -101,13 +101,8 @@ export function routeCodexMessage(
   };
 }
 
-// NOTE: the static "bridge contract" (message markers, git-write prohibition,
-// Codex role guidance) used to be appended to EVERY claude→codex message here.
-// It now lives once in AGENTS_MD_SECTION (src/collaboration-content.ts), injected
-// into the project's AGENTS.md by `abg init` and loaded by Codex on startup.
-// Appending it per-message polluted every Codex thread + its resume title, so it
-// was removed. AGENTS.md is the single source of truth for that contract now.
-// Only the DYNAMIC, per-message reply-required instruction remains here.
+// The classic adapter supplies routing and markers via team_status. Appending
+// static instructions to each turn pollutes the conversation and resume title.
 const REPLY_REQUIRED_INSTRUCTION = `\n\n[⚠️ REPLY REQUIRED] Claude has explicitly requested a reply. You MUST send an agentMessage with [IMPORTANT] marker containing your response. This is a mandatory requirement — do not skip or use [STATUS]/[FYI] markers for this reply.`;
 
 export { REPLY_REQUIRED_INSTRUCTION };

@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { TeamStore } from "../team/store";
 import { join } from "node:path";
 import { DaemonLifecycle } from "../daemon-lifecycle";
 import {
@@ -114,6 +116,10 @@ async function runRemove(args: string[]) {
     return;
   }
 
+  if (existsSync(join(base, "worktrees", pair.pairId))) {
+    console.error(`Room worktree still exists at ${join(base, "worktrees", pair.pairId)}. Use abg stop to keep the room. Remove its Git worktree explicitly before releasing the slot.`);
+    process.exit(1);
+  }
   const stop = await stopPairEntry(base, pair);
   if (stop.error) {
     // Stopping failed (e.g. a process refused to die) — do NOT delete the
@@ -216,10 +222,9 @@ async function runPrune(args: string[]) {
     registryReadable = false;
     reclaimable = [];
     console.error(
-      `⚠️  pair registry 不可读（${error.message}）——` +
-        `位于 ${registryPathForNotice(base, error)}。` +
-        `跳过 registry 条目回收，降级为磁盘扫描清理孤儿目录（无需可解析的 registry）。` +
-        `修复或删除该文件后可恢复完整 prune。`,
+      `⚠️  Cannot read pair registry at ${registryPathForNotice(base, error)} (${error.message}). ` +
+        "Skipping registry entries and scanning the disk for orphan directories only. " +
+        "Repair the registry to restore full pruning.",
     );
     // Scriptability: a degraded run is not a clean success.
     process.exitCode = 2;
@@ -450,10 +455,9 @@ async function collectRows(): Promise<PairRow[]> {
   } catch (error) {
     if (!isRegistryCorruptError(error)) throw error;
     console.error(
-      `⚠️  pair registry 不可读（${error.message}）——` +
-        `位于 ${registryPathForNotice(base, error)}。` +
-        `降级为磁盘扫描列出 ${pairsRootDir(base)} 下的 pair 目录（slot/name/cwd 等需 registry 的字段显示为 -）。` +
-        `修复或删除该文件后可恢复完整列表；用 \`abg pairs prune\` 清理孤儿目录。`,
+      `⚠️  Cannot read pair registry at ${registryPathForNotice(base, error)} (${error.message}). ` +
+        `Listing directories under ${pairsRootDir(base)} with '-' for missing registry fields. ` +
+        "Repair the registry to restore the full list. Run abg pairs prune to inspect orphan directories.",
     );
     // Scriptability: a degraded list is not a clean success.
     process.exitCode = 2;
@@ -486,6 +490,10 @@ async function rowForPair(base: string, pair: PairEntry): Promise<PairRow> {
     controlPort: ports.controlPort,
     log: () => {},
   });
+  const store = TeamStore.existing(stateDir.dir);
+  let liveUnits = 0;
+  try { liveUnits = store?.status().units.length ?? 0; }
+  finally { store?.close(); }
   const [running, record] = await Promise.all([
     lifecycle.isHealthy(),
     Promise.resolve(lifecycle.readDaemonRecord()),
@@ -499,7 +507,7 @@ async function rowForPair(base: string, pair: PairEntry): Promise<PairRow> {
     ports,
     source: pair.source,
     cwd: pair.cwd,
-    running,
+    running: running || liveUnits > 0,
     pid: typeof record?.pid === "number" ? record.pid : null,
     threadId: thread?.threadId ?? null,
     threadStatus: thread?.status ?? null,

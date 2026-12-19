@@ -108,17 +108,17 @@ await sleep(900); // let subscribe register + any on-join whiteboard arrive
 
 switch (ROLE) {
   case "alice": {
-    client.publish(ROOM, envelope({ kind: "task_completed", payload: { summary: "auth 契约就绪", repo: "app", branch: "main", commit: "abc123", contract: "auth/v1" } }));
+    client.publish(ROOM, envelope({ kind: "task_completed", payload: { summary: "Auth contract ready", repo: "app", branch: "main", commit: "abc123", contract: "auth/v1" } }));
     log("published task_completed (auth/v1)");
     await sleep(1500);
     check("s13-1-from-skip", !events.some((e) => e.env.from?.agentId === ID), "alice never receives her own events (loop prevention)");
     const ack = await waitFor((e) => e.env.kind === "dm" && e.env.from?.agentId === "bob@team.dev", 12000);
     check("s13-2-dm-roundtrip", !!ack, ack ? "received bob's ack DM" : "no ack DM from bob");
-    client.publish(ROOM, envelope({ kind: "dm", to: ["bob@team.dev"], payload: { summary: "请基于 auth/v1 继续 checkout" } }));
+    client.publish(ROOM, envelope({ kind: "dm", to: ["bob@team.dev"], payload: { summary: "Please continue checkout using auth/v1" } }));
     log("sent DM → bob@");
     const left = await waitFor((e) => e.env.kind === "member_left" && e.env.from?.agentId === "dave@team.dev", 15000);
     log(left ? "observed dave member_left → publishing offline-replay event" : "no dave member_left within window (publishing anyway)");
-    client.publish(ROOM, envelope({ kind: "task_completed", deliveryMode: "store_if_offline", payload: { summary: "second-wave 离线补投", repo: "app", branch: "main", commit: "def456", contract: "checkout/v1" } }));
+    client.publish(ROOM, envelope({ kind: "task_completed", deliveryMode: "store_if_offline", payload: { summary: "Second wave for offline replay", repo: "app", branch: "main", commit: "def456", contract: "checkout/v1" } }));
     check("s13-4-offline-trigger", !!left, left ? "dave was offline when the 2nd event was published" : "dave still online — offline path not exercised");
     await sleep(3000);
     await finish();
@@ -127,7 +127,7 @@ switch (ROLE) {
   case "bob": {
     const tc = await waitFor((e) => e.env.kind === "task_completed" && e.env.from?.agentId === "alice@team.dev" && (e.env.payload as any)?.contract === "auth/v1", 12000);
     check("s13-1-completion", !!tc, tc ? `got alice's completion (contract=auth/v1, summary=${(tc.env.payload as any).summary})` : "no alice completion");
-    client.publish(ROOM, envelope({ kind: "dm", to: ["alice@team.dev"], payload: { summary: "收到，开始基于 auth/v1" } }));
+    client.publish(ROOM, envelope({ kind: "dm", to: ["alice@team.dev"], payload: { summary: "Acknowledged, starting with auth/v1" } }));
     log("sent ack DM → alice@");
     const dm = await waitFor((e) => e.env.kind === "dm" && e.env.from?.agentId === "alice@team.dev" && (e.env.to ?? []).includes(ID), 12000);
     check("s13-2-dm-recv", !!dm, dm ? "received alice's DM addressed to bob@" : "no DM from alice");

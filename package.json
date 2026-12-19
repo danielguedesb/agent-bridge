@@ -1,7 +1,7 @@
 {
   "name": "@raysonmeng/agentbridge",
   "version": "0.1.31",
-  "description": "Bridge between Claude Code and Codex — bidirectional agent communication via MCP Channel + JSON-RPC",
+  "description": "Run coding agents together in local terminal rooms with shared goals, optional Git worktrees and MCP or CLI messaging",
   "type": "module",
   "packageManager": "bun@1.3.11",
   "engines": {
@@ -65,6 +65,8 @@
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
     "@types/bun": "^1.3.11",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
     "typescript": "^5.8.0"
   }
 }

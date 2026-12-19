@@ -406,7 +406,7 @@ describe("daemon wiring", () => {
         (message) => message.id.startsWith("system_budget_pause_"),
         "system_budget_pause directive",
       );
-      expect(stop.content).toContain("暂停委派");
+      expect(stop.content).toContain("Pause delegation");
       expect(stop.content).toContain("checkpoint");
 
       // Gate closed: claude_to_codex is refused with the budget error.
@@ -422,7 +422,7 @@ describe("daemon wiring", () => {
         (m) => m.type === "claude_to_codex_result" && m.requestId === "req-budget-1",
       ) as Extract<ControlServerMessage, { type: "claude_to_codex_result" }>;
       expect(rejected.success).toBe(false);
-      expect(rejected.error).toContain("预算暂停（闸门关闭）");
+      expect(rejected.error).toContain("gate closed");
       expect(rejected.error).toContain("checkpoint");
 
       // DaemonStatus.budget reflects the pause.
@@ -440,7 +440,7 @@ describe("daemon wiring", () => {
         50,
       );
       const resume = harness.messages.find((message) => message.id.startsWith("system_budget_resume_"))!;
-      expect(resume.content).toContain("Codex 侧预算闸门解除");
+      expect(resume.content).toContain("Codex budget gate reopened");
 
       // Gate open again: the same injection now succeeds.
       harness.sendClaudeToCodex("req-budget-2", "hello after resume");
@@ -502,7 +502,7 @@ describe("daemon wiring", () => {
       });
 
       mkdirSync(join(harness.cwd, ".agent"), { recursive: true });
-      writeFileSync(join(harness.cwd, ".agent", "checkpoint.md"), "# Checkpoint\n## 下一步\n1. continue\n", "utf-8");
+      writeFileSync(join(harness.cwd, ".agent", "checkpoint.md"), "# Checkpoint\n## Next steps\n1. continue\n", "utf-8");
       mkdirSync(join(guardStateDir, "pending"), { recursive: true });
       writeFileSync(
         join(guardStateDir, "pending", "codex_scope.json"),
@@ -713,7 +713,7 @@ describe("daemon wiring", () => {
         (message) => message.id.startsWith("system_budget_pause_"),
         "buffered system_budget_pause after attach",
       );
-      expect(stop.content).toContain("暂停委派");
+      expect(stop.content).toContain("Pause delegation");
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
@@ -761,7 +761,7 @@ describe("daemon wiring", () => {
         (message) => message.id.startsWith("system_budget_handoff_"),
         "system_budget_handoff directive",
       );
-      expect(handoff.content).toContain("交接");
+      expect(handoff.content).toContain("Hand off immediately");
 
       // The baton reply goes THROUGH — gate is open for a Claude-only trigger.
       harness.sendClaudeToCodex("req-handoff-1", "baton: remaining tasks + acceptance criteria");
@@ -809,7 +809,7 @@ describe("daemon wiring", () => {
         (m) => m.type === "claude_to_codex_result" && m.requestId === "req-handoff-2",
       ) as Extract<ControlServerMessage, { type: "claude_to_codex_result" }>;
       expect(gated.success).toBe(false);
-      expect(gated.error).toContain("闸门关闭");
+      expect(gated.error).toContain("gate closed");
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
@@ -983,7 +983,7 @@ describe("daemon wiring", () => {
       ) as Extract<ControlServerMessage, { type: "claude_to_codex_result" }>;
       expect(rejected.success).toBe(false);
       expect(rejected.code).toBe("budget_admission");
-      expect(rejected.error).toContain("收尾保护");
+      expect(rejected.error).toContain("admission-closed");
       expect(readTurnStarts().length).toBe(0); // new task did NOT inject
 
       // 2. A wrap-up reply is let through the admission gate → injects a turn.
@@ -1003,7 +1003,7 @@ describe("daemon wiring", () => {
       expect(
         readTurnStarts().some((p) => {
           const input = (p.input as Array<{ text?: string }> | undefined) ?? [];
-          return input.some((i) => typeof i.text === "string" && i.text.includes("系统发起"));
+          return input.some((i) => typeof i.text === "string" && i.text.includes("system reminder"));
         }),
       ).toBe(false);
 
@@ -1111,7 +1111,7 @@ describe("daemon wiring", () => {
     const batonStarts = () =>
       readTurnStarts().filter((p) => {
         const input = (p.input as Array<{ text?: string }> | undefined) ?? [];
-        return input.some((i) => typeof i.text === "string" && i.text.includes("系统发起"));
+        return input.some((i) => typeof i.text === "string" && i.text.includes("system reminder"));
       });
     writeFileSync(join(fixtureRoot, "usage-claude.json"), JSON.stringify({
       ok: true, util: 10, warn_util: 10, fetched_at: now,

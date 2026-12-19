@@ -1,18 +1,11 @@
 import { execSync, execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { cliInvocationName } from "../cli-invocation";
 import { ConfigService } from "../config-service";
 import { MARKETPLACE_NAME, PLUGIN_NAME } from "../cli";
 import { findPackageRoot, registerMarketplace } from "./pkg-root";
 import { isInsideRepoCheckout, MARKETPLACE_STEPS } from "./plugin-cache";
-import { upsertMarkedSection } from "../marker-section";
+import { writeCollaborationSections } from "./instructions";
 import { compareVersions } from "../version-utils";
-import {
-  MARKER_ID,
-  CLAUDE_MD_SECTION,
-  AGENTS_MD_SECTION,
-} from "../collaboration-content";
 
 const MIN_CLAUDE_VERSION = "2.1.80";
 
@@ -32,9 +25,27 @@ export interface DepCheck {
   hint?: string;
 }
 
-export async function runInit() {
-  console.log("AgentBridge Init\n");
+function writeProjectInstructions() {
+  console.log("Writing collaboration sections...");
+  const results = writeCollaborationSections(process.cwd());
+  for (const result of results) console.log(`  ${result}`);
+  console.log("");
+  return results;
+}
+
+export async function runInit(args: string[] = []) {
   const cli = cliInvocationName();
+  const usage = `Usage: ${cli} init [--instructions]
+  --instructions  Update only CLAUDE.md and AGENTS.md. No client or plugin required.
+  Without options, also set up the classic Claude Code and Codex pair.`;
+  if (args.includes("--help") || args.includes("-h")) return console.log(usage);
+  if (args.length === 1 && args[0] === "--instructions") {
+    const results = writeProjectInstructions();
+    if (results.some(result => result.includes(": skipped"))) process.exitCode = 1;
+    return;
+  }
+  if (args.length) throw new Error(usage);
+  console.log("AgentBridge Init\n");
 
   // Step 1: Check dependencies. Collect ALL results first, then report them
   // together — the old flow exited on the FIRST missing dep, so a user missing
@@ -69,13 +80,7 @@ export async function runInit() {
   console.log("");
 
   // Step 3: Write collaboration sections to CLAUDE.md and AGENTS.md
-  console.log("Writing collaboration sections...");
-  const projectRoot = process.cwd();
-  const collabResults = writeCollaborationSections(projectRoot);
-  for (const result of collabResults) {
-    console.log(`  ${result}`);
-  }
-  console.log("");
+  writeProjectInstructions();
 
   // Step 4: Register marketplace + install plugin (best-effort)
   console.log("Installing AgentBridge plugin...");
@@ -170,7 +175,7 @@ export function formatDepChecks(checks: DepCheck[], cli: string): string[] {
   }
   // Tie the first-run journey to ongoing diagnostics: after install, `doctor`
   // is where the user verifies env/daemon/build health.
-  lines.push(`  验证安装: ${cli} doctor`);
+  lines.push(`  Verify installation with ${cli} doctor`);
   return lines;
 }
 
@@ -240,51 +245,4 @@ function checkCodex(): DepCheck {
   }
 }
 
-/**
- * Write or update AgentBridge collaboration sections in CLAUDE.md and AGENTS.md.
- * Returns human-readable status lines for each file.
- */
-export function writeCollaborationSections(projectRoot: string): string[] {
-  const results: string[] = [];
-
-  const files: Array<{ name: string; path: string; section: string }> = [
-    { name: "CLAUDE.md", path: join(projectRoot, "CLAUDE.md"), section: CLAUDE_MD_SECTION },
-    { name: "AGENTS.md", path: join(projectRoot, "AGENTS.md"), section: AGENTS_MD_SECTION },
-  ];
-
-  for (const { name, path, section } of files) {
-    let existing = "";
-    try {
-      existing = readFileSync(path, "utf-8");
-    } catch {
-      // File doesn't exist — will be created
-    }
-
-    let updated: string;
-    try {
-      updated = upsertMarkedSection(existing, MARKER_ID, section);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      results.push(`${name}: skipped — ${msg}`);
-      continue;
-    }
-
-    if (updated === existing) {
-      results.push(`${name}: unchanged (section already up to date)`);
-      continue;
-    }
-
-    writeFileSync(path, updated, "utf-8");
-    if (existing === "") {
-      results.push(`${name}: created with collaboration section`);
-    } else if (existing.includes(`<!-- ${MARKER_ID}:start -->`)) {
-      results.push(`${name}: updated collaboration section`);
-    } else {
-      results.push(`${name}: appended collaboration section`);
-    }
-  }
-
-  return results;
-}
-
-export { compareVersions };
+export { compareVersions, writeCollaborationSections };

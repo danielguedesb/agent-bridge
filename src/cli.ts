@@ -22,7 +22,7 @@ export const REFRESH_COMMANDS = new Set(["claude", "codex", "resume"]);
 export const NOTIFY_COMMANDS = new Set(["claude", "codex", "init", "dev", "resume"]);
 
 /** Subcommands that accept a `--pair <name>` selector. */
-export const PAIR_AWARE_COMMANDS = new Set(["claude", "codex", "kill", "doctor", "budget", "resume", "logs"]);
+export const PAIR_AWARE_COMMANDS = new Set(["start", "add", "stop", "attach", "run", "team", "agy", "claude", "codex", "kill", "doctor", "budget", "resume", "logs"]);
 
 /**
  * Split argv into the subcommand and its args, allowing a leading `--pair <name>`
@@ -68,7 +68,7 @@ export function parseTopLevel(args: string[]): { command: string | undefined; re
 async function main(command: string | undefined, restArgs: string[]) {
   // Best-effort update notice. On an interactive TTY it may prompt before the
   // launcher starts; non-interactive/suppressed runs keep the pure notice path.
-  if (command && NOTIFY_COMMANDS.has(command)) {
+  if (command && NOTIFY_COMMANDS.has(command) && !(command === "init" && restArgs.length)) {
     try {
       const { maybeNotifyUpdate } = await import("./update-notifier");
       const decision = await maybeNotifyUpdate({ refresh: REFRESH_COMMANDS.has(command) });
@@ -79,9 +79,49 @@ async function main(command: string | undefined, restArgs: string[]) {
   }
 
   switch (command) {
+    case "__claude_session":
+    case "__agy_title": {
+      const { nativeSessionUpdate } = await import("./team/conversations");
+      await nativeSessionUpdate(command === "__agy_title" ? "agy" : "claude");
+      break;
+    }
+    case "__terminal": {
+      const { runTerminal } = await import("./team/terminal");
+      await runTerminal();
+      break;
+    }
+    case "stop": {
+      const { runStop } = await import("./cli/start");
+      await runStop(restArgs);
+      break;
+    }
+    case "start":
+    case "add":
+    case "attach": {
+      const { runStart } = await import("./cli/start");
+      await runStart(restArgs, command === "attach", command === "add");
+      break;
+    }
+    case "team": {
+      const { runTeam } = await import("./cli/team");
+      await runTeam(restArgs);
+      break;
+    }
+    case "run":
+    case "agy": {
+      const { runUnit } = await import("./cli/team");
+      if (command === "agy") {
+        const { parsePairFlag } = await import("./pair-resolver");
+        const { pairFlag, rest } = parsePairFlag(restArgs);
+        await runUnit([...(pairFlag === undefined ? [] : ["--pair", pairFlag]), ...rest], "agy");
+      } else {
+        await runUnit(restArgs);
+      }
+      break;
+    }
     case "init":
       const { runInit } = await import("./cli/init");
-      await runInit();
+      await runInit(restArgs);
       break;
     case "dev":
       const { runDev } = await import("./cli/dev");
@@ -169,7 +209,17 @@ Usage:
   abg [--pair <name>] <command> [args...]
 
 Commands:
+  start [clients...] Open a room and launch missing clients (see start --help)
+  add <clients...>   Add more clients to the saved team, including duplicates
+  stop [--room NAME] Stop managed clients and keep the workspace
+  attach             Reopen the dashboard without starting any clients
+  run [--name <id>] [--goal "text"] <client> [args...]
+                     Join this pair with any native client. Repeat to add more.
+  agy [args...]      Shortcut for run agy (Google Antigravity CLI)
+  team [--help]      Show the shared goal, units and current work
   init               Install plugin, check dependencies, generate project config
+  init --instructions
+                     Only update CLAUDE.md and AGENTS.md (Codex, agy and others)
   dev                Register local marketplace + install plugin (for local dev)
   claude [args...]   Start Claude Code with push channel enabled
   codex [args...]    Start Codex TUI connected to AgentBridge daemon
@@ -224,17 +274,15 @@ Commands:
                      Stop this directory's pairs (default), every pair (all/--all), or one (--pair)
 
 Options:
-  --pair <name>      Run claude/codex/resume/kill/doctor/budget in a named pair. The name is scoped to
+  --pair <name>      Select a local team or a named pair. The name is scoped to
                      the current directory, so the same name in another directory
                      is a separate pair. Goes BEFORE the command. Without it, the
-                     pair name defaults to "main" for the current directory.
-  --safe             Disable the max-permission defaults for this launch.
-                     Goes AFTER the command (abg claude --safe); also auto-
-                     suppressed when you pass any explicit permission flag
-                     (-a/--sandbox for codex, --permission-mode for claude).
-                     (abg claude runs with --dangerously-skip-permissions and
-                     abg codex with --yolo by default; AGENTBRIDGE_SAFE=1 also
-                     disables both.)
+                     first room in a project is "main".
+  --worktree         Start a new room in an isolated Git worktree. By default
+                     clients use your current directory.
+  --safe             Use native permissions even if AGENTBRIDGE_SAFE=0.
+                     Only the exact value 0 requests full permissions for
+                     Claude Code, Codex and agy. Explicit client flags win.
   --help, -h         Show this help message
   --version, -v      Show version
 
@@ -245,13 +293,21 @@ Multi-pair:
   contesting it — pick another --pair name (or kill the live one first).
 
 Examples:
+  ${cli} start                     # Available clients in the current checkout
+  ${cli} start --room tests --worktree
+  ${cli} start agy agy codex --save # Remember this lineup for the project
+  ${cli} --pair tests start claude codex
+  ${cli} run --goal "Fix flaky tests" claude
+  ${cli} run claude               # A second Claude Code in another terminal
+  ${cli} run codex                # Join the same team
+  ${cli} agy                      # Join from Antigravity
   ${cli} init                     # First-time setup
   ${cli} claude                   # Start the "main" pair for this directory
   ${cli} codex                    # Connect Codex to this directory's "main" pair
   ${cli} resume                   # Print resume commands for both sides
   ${cli} resume claude            # Resume the last Claude Code session here
   ${cli} resume codex             # Resume this pair's current Codex thread
-  ${cli} claude --safe            # One launch without the max-permission default
+  ${cli} claude --safe            # Keep native permissions even if AGENTBRIDGE_SAFE=0
   ${cli} --pair work claude       # Start a named pair "work" (this directory)
   ${cli} --pair work codex        # Connect Codex to the "work" pair
   ${cli} --pair review claude     # A second, parallel pair

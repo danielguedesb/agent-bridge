@@ -10,6 +10,30 @@
 const MARKER_START = (id: string) => `<!-- ${id}:start -->`;
 const MARKER_END = (id: string) => `<!-- ${id}:end -->`;
 
+// Project instructions can quote the literal markers in prose or examples.
+// Reject ambiguous markers and avoid appending instructions inside an
+// unfinished code fence.
+function checkMarkerLines(content: string, id: string, start: string, end: string) {
+  let fence = "";
+  for (const line of content.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (line.includes(start) || line.includes(end)) {
+      const marker = line.trimEnd();
+      if (fence || (marker !== start && marker !== end)) {
+        throw new Error(`Malformed ${id} markers. Use standalone, unindented lines outside code examples.`);
+      }
+      // The caller checks uniqueness and ordering. Text after the managed
+      // block cannot put either marker inside a fence.
+      if (marker === end) return;
+    }
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!delimiter) continue;
+    const [, run, info] = delimiter;
+    if (!fence) fence = run;
+    else if (run.startsWith(fence) && !info.trim()) fence = "";
+  }
+  if (fence) throw new Error(`Close the unfinished Markdown code fence before adding ${id} markers.`);
+}
+
 /**
  * Insert or replace a marked section in a markdown string.
  *
@@ -25,7 +49,9 @@ export function upsertMarkedSection(
 ): string {
   const startMarker = MARKER_START(sectionId);
   const endMarker = MARKER_END(sectionId);
-  const block = `${startMarker}\n${section}\n${endMarker}`;
+  checkMarkerLines(content, sectionId, startMarker, endMarker);
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const block = [startMarker, section.replace(/\r?\n/g, eol), endMarker].join(eol);
 
   const startIdx = content.indexOf(startMarker);
   const endIdx = content.indexOf(endMarker);
@@ -33,13 +59,15 @@ export function upsertMarkedSection(
   const hasEnd = endIdx !== -1;
 
   // Case 3: well-formed marker pair → replace between them.
-  if (hasStart && hasEnd && startIdx < endIdx) {
+  const unique = startIdx === content.lastIndexOf(startMarker) && endIdx === content.lastIndexOf(endMarker);
+  const nested = /<!--\s*[^<>\n]+:(?:start|end)\s*-->/.test(content.slice(startIdx + startMarker.length, endIdx));
+  if (hasStart && hasEnd && unique && startIdx < endIdx && !nested) {
     const before = content.slice(0, startIdx);
     const after = content.slice(endIdx + endMarker.length);
     return before + block + after;
   }
 
-  // Malformed: one marker without its pair, or end marker before start. Refuse
+  // Malformed: nested or duplicate markers, missing marker, or end before start. Refuse
   // to write — silently appending a second block would cause the next call to
   // splice out user content between the stray marker and the new block.
   if (hasStart || hasEnd) {
@@ -51,10 +79,10 @@ export function upsertMarkedSection(
 
   // Case 1: empty content → just the block
   if (content.trim() === "") {
-    return block + "\n";
+    return block + eol;
   }
 
   // Case 2: content exists but no markers → append
-  const trimmed = content.endsWith("\n") ? content : content + "\n";
-  return trimmed + "\n" + block + "\n";
+  const trimmed = content.endsWith("\n") ? content : content + eol;
+  return trimmed + eol + block + eol;
 }

@@ -2,6 +2,9 @@
 
 set -uo pipefail
 
+# Local work units manage their own inbox and have no implicit remote room.
+if [[ -n "${AGENTBRIDGE_TEAM_SESSION:-}" ]]; then exit 0; fi
+
 INPUT="$(cat 2>/dev/null || true)"
 
 workspace="${CLAUDE_PROJECT_DIR:-${PWD}}"
@@ -95,7 +98,7 @@ if [ -f "$resume_sentinel" ]; then
       resume_id="unknown"
     fi
     cat <<EOF
-{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"AgentBridge: 上次额度刷新后的续接通知未被确认（resume_id=${resume_id:-unknown}），可能上一个会话已空闲或退出。请从 .agent/checkpoint.md 的「下一步」继续未完成的任务。"}}
+{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"The last AgentBridge resume notification was not acknowledged after the quota reset (resume_id=${resume_id:-unknown}). The previous session may be idle or closed. Continue unfinished work from the Next steps section in .agent/checkpoint.md."}}
 EOF
     exit 0
   fi

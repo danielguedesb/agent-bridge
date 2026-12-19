@@ -1,0 +1,197 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TeamStore } from "../team/store";
+
+describe("pair team", () => {
+  let dir: string;
+  let store: TeamStore;
+  let peer: TeamStore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "abg-store-"));
+    store = new TeamStore(dir);
+    peer = new TeamStore(dir);
+  });
+
+  afterEach(() => {
+    peer.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("repeated clients have separate names, statuses, capabilities and inboxes", async () => {
+    const a = store.join("claude", undefined, "Fix the build");
+    const b = peer.join("claude");
+    const c = peer.join("agy", "tests");
+    expect([a.id, b.id, c.id]).toEqual(["claude", "claude-2", "tests"]);
+    expect(() => store.join("claude", b.id)).toThrow("already active");
+    expect(() => store.join("custom", "all")).toThrow("reserved");
+    expect(() => store.join("custom", "bad/id")).toThrow("64");
+    expect(() => store.join("codex", undefined, "Another task")).toThrow("already has a goal");
+    peer.update(b.session, "Reading logs", ["terminal", "terminal"]);
+    peer.update(b.session, undefined, ["terminal", "debugger"]);
+    expect(() => peer.update(b.session, "Lost my status", [false])).toThrow();
+    expect(store.send(a.session, b.id, "private")).toEqual({ queued: [b.id] });
+    expect(peer.send(c.session, "all", "broadcast")).toEqual({ queued: [a.id, b.id] });
+    const status = store.status(a.session);
+    expect(status.driver).toBeNull();
+    expect(status.self).toBe(a.id);
+    expect(status.goal).toBe("Fix the build");
+    expect(status.units.map(u => u.unread)).toEqual([1, 2, 0]);
+    expect(status.units[1]).toMatchObject({ status: "Reading logs", capabilities: ["terminal", "debugger"] });
+    expect(JSON.stringify(status)).not.toContain(a.session);
+    expect(JSON.stringify(status)).not.toContain("private");
+    const lastId = store.latestMessageId(b.session);
+    const messages = await peer.inbox(b.session);
+    expect(messages.map(m => [m.sender, m.text])).toEqual([[a.id, "private"], [c.id, "broadcast"]]);
+    expect(lastId).toBe(messages[1].id);
+    expect(store.latestMessageId(b.session)).toBe(0);
+    expect(await store.inbox(c.session)).toEqual([]);
+    expect((await store.inbox(a.session)).map(m => m.text)).toEqual(["broadcast"]);
+  });
+
+  test("hundreds of logical members can share a room without echoing a broadcast", async () => {
+    const units = Array.from({ length: 300 }, () => store.join("client"));
+    const { queued } = store.send(units[0].session, "all", "Check the latest scope");
+    expect(new Set(queued).size).toBe(299);
+    expect(await peer.inbox(units[0].session)).toEqual([]);
+    expect((await peer.inbox(units[299].session))[0].sender).toBe("client");
+    expect(store.status().units.filter(u => u.unread === 1)).toHaveLength(298);
+    expect(store.disconnectAll()).toBe(300);
+  });
+
+  test("a single driver controls assignments and agreed handoffs, the operator can override", async () => {
+    const a = store.join("codex");
+    const b = peer.join("agy");
+    const c = peer.join("claude");
+    expect(() => store.claim(a.session)).toThrow("objective");
+    store.claim(a.session, "Fix the build");
+    expect(() => peer.claim(b.session)).toThrow("already active");
+    expect(() => peer.assign(b.session, b.id, "worker", [], "ignore driver")).toThrow("Only");
+    expect(() => peer.handoff(c.session, b.id, "self promotion")).toThrow("Only");
+    store.handoff(a.session, b.id, "Use your debugger");
+    expect(peer.status()).toMatchObject({ driver: a.id, handoff: { from: a.id, to: b.id, reason: "Use your debugger" } });
+    expect(() => peer.accept(c.session)).toThrow("No pending");
+    expect((await peer.inbox(b.session))[0].text).toContain("Use your debugger");
+    peer.accept(b.session);
+    expect(store.status()).toMatchObject({ driver: b.id, handoff: null, lastHandoff: { from: a.id, to: b.id, reason: "Use your debugger" } });
+    expect((await store.inbox(a.session))[0].text).toContain("Accepted");
+    expect(() => store.assign(a.session, c.id, "reviewer", [], "review")).toThrow("Only");
+    peer.handoff(b.session, a.id, "Review done");
+    store.setDriver(c.id);
+    expect(() => store.accept(a.session)).toThrow("No pending");
+    expect(store.status()).toMatchObject({ driver: c.id, handoff: null, lastHandoff: { from: b.id, reason: "Operator override" } });
+  });
+
+  test("overlapping work cannot wake an idle client, but reviewers can read worker files", async () => {
+    const a = store.join("codex", "driver", "Fix build");
+    const b = peer.join("other");
+    const c = store.join("codex");
+    store.claim(a.session);
+    store.assign(a.session, a.id, "worker", ["src/"], "Refactor");
+    const result = store.assign(a.session, b.id, "worker", ["./src\\index.ts", "src/index.ts"], "Wire entrypoint");
+    expect(result).toEqual({ assigned: null, overlaps: [{ id: a.id, files: ["src"] }] });
+    expect(peer.hasAssignment(b.session)).toBe(false);
+    expect(peer.latestMessageId(b.session)).toBe(0);
+    expect(store.assign(a.session, b.id, "worker", ["src-other/"], "Other code")).toEqual({ assigned: b.id, overlaps: [] });
+    expect(store.assign(a.session, c.id, "reviewer", ["src/index.ts"], "Check imports")).toEqual({ assigned: c.id, overlaps: [] });
+    const [review] = await peer.inbox(c.session);
+    expect(review.text).toContain("Read-only review");
+    expect(review.text).toContain("Check imports");
+    peer.update(c.session, "Reviewing");
+    expect(store.status().units[2]).toMatchObject({ role: "reviewer", task: "Check imports", files: ["src/index.ts"], status: "Reviewing" });
+    for (const bad of ["../up", ".", "src/../../up", "/etc", "C:\\temp", "**/*.ts"]) {
+      expect(() => store.assign(a.session, b.id, "worker", [bad], "Bad path")).toThrow("relative");
+    }
+    expect(() => store.assign(a.session, b.id, "driver", [], "Test")).toThrow("worker or reviewer");
+    store.handoff(a.session, c.id, "Switch");
+    store.setGoal("Rebuild the cache");
+    expect(peer.status().units.map(u => u.role)).toEqual(["unassigned", "unassigned", "unassigned"]);
+    expect(peer.status().handoff).toBeNull();
+  });
+
+  test("a rejected reassignment preserves progress and the original task until the driver clears the conflict", async () => {
+    const driver = store.join("codex", "driver", "Update the parser");
+    const worker = peer.join("claude");
+    store.claim(driver.session);
+    store.assign(driver.session, driver.id, "worker", ["src/parser.ts"], "Implement parser");
+    store.assign(driver.session, worker.id, "worker", ["tests"], "Test parser");
+    await peer.inbox(worker.session);
+    peer.update(worker.session, "Test cases ready");
+    const before = peer.status();
+    const assignSource = () => store.assign(driver.session, worker.id, "worker", ["src", "tests"], "Finish parser");
+    expect(assignSource()).toEqual({ assigned: null, overlaps: [{ id: driver.id, files: ["src/parser.ts"] }] });
+    expect(peer.status()).toEqual(before);
+    expect(await peer.inbox(worker.session)).toEqual([]);
+    store.assign(driver.session, driver.id, "worker", ["docs"], "Document parser");
+    expect(assignSource()).toEqual({ assigned: worker.id, overlaps: [] });
+    const messages = await peer.inbox(worker.session);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].text).toContain("Finish parser");
+  });
+
+  test("dead sessions lose driver, handoff and inbox rights even if names are reused", async () => {
+    const a = store.join("claude", "a", "Audit tests");
+    const b = peer.join("codex", "b");
+    store.claim(a.session);
+    store.handoff(a.session, b.id, "Review");
+    store.leave(b.session);
+    const fresh = peer.join("codex", "b");
+    expect(() => peer.accept(fresh.session)).toThrow("No pending");
+    await expect(peer.inbox(b.session)).rejects.toThrow("ended");
+    expect(await peer.inbox(fresh.session)).toEqual([]);
+    store.leave(b.session);
+    expect(store.status().units).toHaveLength(2);
+    store.handoff(a.session, fresh.id, "New session");
+    // Simulate an exited owner without delivering its shutdown callback.
+    const db = new Database(join(dir, "team.sqlite"));
+    db.run("UPDATE units SET pid = -1 WHERE session = ?", [a.session]);
+    db.close();
+    expect(peer.status()).toMatchObject({ driver: null, handoff: null });
+    expect(() => peer.accept(fresh.session)).toThrow("No pending");
+    expect(() => peer.latestMessageId(a.session)).toThrow("ended");
+    peer.claim(fresh.session);
+    expect(store.status().driver).toBe("b");
+    expect(store.disconnectAll()).toBe(1);
+    expect(peer.status()).toMatchObject({ goal: "Audit tests", driver: null, units: [] });
+    const d = peer.join("codex");
+    expect(d.goal).toBe("Audit tests");
+    expect(peer.status().driver).toBeNull();
+    peer.leave(d.session);
+    expect(store.status().goal).toBe("Audit tests");
+    store.join("codex", undefined, "Explicit next goal");
+    expect(peer.status().goal).toBe("Explicit next goal");
+  });
+
+  test("full inbox rolls back broadcasts and assignments, reads use bounded batches", async () => {
+    const a = store.join("codex", "a", "Build");
+    const b = peer.join("codex", "b");
+    const c = peer.join("codex", "c");
+    store.claim(a.session);
+    for (let i = 1; i <= 100; i++) store.send(a.session, c.id, String(i));
+    expect(() => store.send(a.session, "all", "batch")).toThrow("inbox is full");
+    expect(() => store.assign(a.session, c.id, "worker", ["file"], "oops")).toThrow("inbox is full");
+    expect(() => store.handoff(a.session, c.id, "switch")).toThrow("inbox is full");
+    expect(store.status().handoff).toBeNull();
+    expect(store.status().units[2].role).toBe("unassigned");
+    expect(await peer.inbox(b.session)).toEqual([]);
+    expect((await peer.inbox(c.session)).map(m => m.text)).toEqual(Array.from({ length: 20 }, (_, i) => String(i + 1)));
+    expect(store.status().units[2].unread).toBe(80);
+  });
+
+  test("cancellation during drain leaves the message available to another reader", async () => {
+    const a = store.join("codex");
+    const b = peer.join("codex");
+    store.send(a.session, b.id, "keep me");
+    let checks = 0;
+    await expect(peer.inbox(b.session, 0, () => ++checks === 1)).rejects.toThrow("cancelled");
+    expect((await peer.inbox(b.session))[0].text).toBe("keep me");
+    await expect(peer.inbox(b.session, 31)).rejects.toThrow("0 and 30");
+    const pending = peer.inbox(b.session, 2);
+    store.send(a.session, b.id, "later");
+    expect((await pending)[0].text).toBe("later");
+  });
+});

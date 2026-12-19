@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { existsSync } from "node:fs";
+import { TeamConnection } from "./team/tools";
 import { ClaudeAdapter } from "./claude-adapter";
 import { BUILD_INFO } from "./build-info";
 import { DaemonClient } from "./daemon-client";
@@ -22,6 +23,10 @@ import {
 } from "./control-protocol";
 import type { ControlClientIdentity } from "./control-protocol";
 import type { BridgeMessage } from "./types";
+
+// A team launch already provides its own MCP server. An installed plugin
+// must never start a second, legacy daemon for the same Claude session.
+if (process.env.AGENTBRIDGE_TEAM_SESSION) process.exit(0);
 
 const originalEnv = { ...process.env };
 const bootstrapLogger = createProcessLogger({ component: "AgentBridgeFrontend" });
@@ -50,7 +55,9 @@ const CONTROL_WS_URL = daemonLifecycle.controlWsUrl;
 // never read it — it is a frontend-only knob). applyBudgetEnvOverrides keeps the
 // env > config > default precedence consistent with the daemon side.
 const effectiveBudget = applyBudgetEnvOverrides(config.budget);
+const team = new TeamConnection(stateDir.dir, "claude", log);
 const claude = new ClaudeAdapter(stateDir.logFile, {
+  team,
   budgetFreshTtlMs: effectiveBudget.budgetFreshTtlSec * 1000,
 });
 // Pass the identity RESOLVER (not a snapshot) so the control token is read from
@@ -204,6 +211,7 @@ daemonClient.on("status", (status) => {
 });
 
 daemonClient.on("disconnect", () => {
+  team.disconnect();
   if (shuttingDown || daemonDisabled) return;
 
   // A frozen budget snapshot from a dead daemon silently masquerades as live
@@ -226,6 +234,7 @@ daemonClient.on("disconnect", () => {
 });
 
 daemonClient.on("rejected", async (code: number) => {
+  team.disconnect();
   if (shuttingDown || daemonDisabled) return;
 
   let reason: BridgeDisabledReason;
@@ -235,12 +244,12 @@ daemonClient.on("rejected", async (code: number) => {
     case CLOSE_CODE_EVICTED_STALE:
       reason = "evicted";
       notificationId = "system_bridge_evicted";
-      notificationContent = `⚠️ AgentBridge evicted this session because it stopped responding to liveness probes — a newer Claude Code session has taken over. Close this session and start a new one with \`${pairScopedCommand("claude")}\` if you want to reconnect. AgentBridge 因此会话未响应存活探测而将其驱逐——更新的 Claude Code 会话已接管。如需重连，请关闭此会话并运行 \`${pairScopedCommand("claude")}\` 启动新会话。`;
+      notificationContent = `⚠️ AgentBridge evicted this session because it stopped responding to liveness probes — a newer Claude Code session has taken over. Close this session and start a new one with \`${pairScopedCommand("claude")}\` if you want to reconnect.`;
       break;
     case CLOSE_CODE_PROBE_IN_PROGRESS:
       reason = "probe_in_progress";
       notificationId = "system_bridge_probe_in_progress";
-      notificationContent = `⚠️ AgentBridge rejected this session — a liveness probe is currently checking whether the incumbent Claude session is still alive. Retry in a few seconds with \`${pairScopedCommand("claude")}\`. AgentBridge 拒绝了此会话——正在通过存活探测检查现有 Claude 会话是否仍然在线。请稍后用 \`${pairScopedCommand("claude")}\` 重试。`;
+      notificationContent = `⚠️ AgentBridge rejected this session — a liveness probe is currently checking whether the incumbent Claude session is still alive. Retry in a few seconds with \`${pairScopedCommand("claude")}\`.`;
       break;
     case CLOSE_CODE_PAIR_MISMATCH:
       // Without this branch a pair/cwd mismatch fell into the default text
@@ -248,7 +257,7 @@ daemonClient.on("rejected", async (code: number) => {
       // off to kill a perfectly healthy daemon that simply belongs elsewhere.
       reason = "rejected";
       notificationId = "system_bridge_pair_mismatch";
-      notificationContent = `⚠️ AgentBridge daemon rejected this session — pair/cwd identity mismatch (this daemon belongs to a different pair or directory). Do NOT kill it; start Claude Code from the pair's own directory, or pick another pair name with \`agentbridge --pair <name> claude\`. AgentBridge 拒绝了此会话——pair/目录身份不匹配（该 daemon 属于其他 pair 或目录）。无需 kill；请到对应目录启动，或换一个 pair 名：\`agentbridge --pair <名字> claude\`。`;
+      notificationContent = `⚠️ AgentBridge daemon rejected this session — pair/cwd identity mismatch (this daemon belongs to a different pair or directory). Do NOT kill it; start Claude Code from the pair's own directory, or pick another pair name with \`agentbridge --pair <name> claude\`.`;
       break;
     case CLOSE_CODE_TOKEN_MISMATCH:
       // The control token we presented was missing/stale — almost always the
@@ -257,7 +266,7 @@ daemonClient.on("rejected", async (code: number) => {
       // message so the user does not chase a phantom "another session" conflict.
       reason = "rejected";
       notificationId = "system_bridge_token_mismatch";
-      notificationContent = `⚠️ AgentBridge daemon rejected this session — control token mismatch (the daemon likely restarted and rotated its token). Start a fresh session with \`${pairScopedCommand("claude")}\` to pick up the current token. AgentBridge 拒绝了此会话——控制令牌不匹配（daemon 可能已重启并轮换令牌）。请用 \`${pairScopedCommand("claude")}\` 重新启动以获取最新令牌。`;
+      notificationContent = `⚠️ AgentBridge daemon rejected this session — control token mismatch (the daemon likely restarted and rotated its token). Start a fresh session with \`${pairScopedCommand("claude")}\` to pick up the current token.`;
       break;
     case CLOSE_CODE_CONTRACT_MISMATCH:
       // The frontend and daemon were built from incompatible protocol snapshots
@@ -268,12 +277,12 @@ daemonClient.on("rejected", async (code: number) => {
       // chasing a phantom "another session" / "wrong directory" conflict.
       reason = "rejected";
       notificationId = "system_bridge_contract_mismatch";
-      notificationContent = `⚠️ AgentBridge daemon rejected this session — protocol contract mismatch. The installed plugin and the running daemon are built from out-of-sync protocol versions. Run \`bun run install:global\` to rebuild + reinstall, then close and reopen Claude Code. Do NOT kill other pairs — this is local build skew, not a session conflict. AgentBridge 拒绝了此会话——协议契约版本不匹配。已安装的插件与运行中的 daemon 协议版本不一致。请运行 \`bun run install:global\` 重新编译并安装，然后关闭并重新打开 Claude Code。请勿 kill 其它 pair——这是本地构建版本漂移，不是会话冲突。`;
+      notificationContent = `⚠️ AgentBridge daemon rejected this session — protocol contract mismatch. The installed plugin and the running daemon are built from out-of-sync protocol versions. Run \`bun run install:global\` to rebuild + reinstall, then close and reopen Claude Code. Do NOT kill other pairs — this is local build skew, not a session conflict.`;
       break;
     default:
       reason = "rejected";
       notificationId = "system_bridge_replaced";
-      notificationContent = `⚠️ AgentBridge daemon rejected this session — another Claude Code session is already connected. Close the other session first, or run \`${pairScopedCommand("kill")}\` to reset. AgentBridge 守护进程拒绝了此会话——另一个 Claude Code 会话已在连接中。请先关闭另一个会话，或运行 \`${pairScopedCommand("kill")}\` 重置。`;
+      notificationContent = `⚠️ AgentBridge daemon rejected this session — another Claude Code session is already connected. Close the other session first, or run \`${pairScopedCommand("kill")}\` to reset.`;
       break;
   }
   log(`Daemon rejected this session (close code ${code}, reason=${reason})`);
@@ -333,6 +342,7 @@ async function connectToDaemon(isReconnect = false) {
       throw new Error("Daemon did not confirm Claude attach.");
     }
     assertAttachedToExpectedDaemon(status);
+    team.connect();
     daemonDisabledReason = null;
     if (!isReconnect) {
       void claude.pushNotification(systemMessage(
@@ -410,7 +420,7 @@ async function notifyIfPairRemoved(logMessage: string) {
 
   await enterDisabledState(
     logMessage,
-    `⛔ This pair's state directory was removed (\`abg pairs rm\` / \`prune\`). Bridge is staying idle. Start fresh with \`${pairScopedCommand("claude")}\` if you still need this pair. 该 pair 的状态目录已被删除（pairs rm / prune），桥接保持待机；如仍需要请用 \`${pairScopedCommand("claude")}\` 重新启动。`,
+    `⛔ This pair's state directory was removed (\`abg pairs rm\` / \`prune\`). Bridge is staying idle. Start fresh with \`${pairScopedCommand("claude")}\` if you still need this pair.`,
   );
   return true;
 }
@@ -529,7 +539,7 @@ async function pollDisabledRecovery() {
           stopDisabledRecoveryPoller();
           void claude.pushNotification(systemMessage(
             "system_bridge_auto_recovery_gave_up",
-            `⚠️ AgentBridge auto-recovery gave up after exhausting its retry budget for the in-flight liveness probe contention. Retry manually with \`${pairScopedCommand("claude")}\`. AgentBridge 自动恢复已放弃——存活探测争用的重试预算已用尽。请使用 \`${pairScopedCommand("claude")}\` 手动重试。`,
+            `⚠️ AgentBridge auto-recovery gave up after exhausting its retry budget for the in-flight liveness probe contention. Retry manually with \`${pairScopedCommand("claude")}\`.`,
           ));
           return;
         }
@@ -553,6 +563,8 @@ async function pollDisabledRecovery() {
             return;
           }
 
+          assertAttachedToExpectedDaemon(attached);
+          team.connect();
           daemonDisabled = false;
           daemonDisabledReason = null;
           disabledRecoveryAttempts = 0;
@@ -582,6 +594,8 @@ async function pollDisabledRecovery() {
             throw new Error("daemon did not confirm reconnect");
           }
 
+          assertAttachedToExpectedDaemon(attached);
+          team.connect();
           daemonDisabled = false;
           daemonDisabledReason = null;
           disabledRecoveryAttempts = 0;
@@ -592,6 +606,7 @@ async function pollDisabledRecovery() {
           ));
         } catch (err: any) {
           log(`Disabled-state direct reconnect failed: ${err.message}`);
+          await daemonClient.disconnect();
           daemonDisabled = false;
           daemonDisabledReason = null;
           disabledRecoveryAttempts = 0;
@@ -648,6 +663,7 @@ function currentClientIdentity(): ControlClientIdentity {
 function shutdown(reason: string) {
   if (shuttingDown) return;
   shuttingDown = true;
+  team.disconnect();
   log(`Shutting down Claude frontend (${reason})...`);
   stopDisabledRecoveryPoller();
   const hardExit = setTimeout(() => {
@@ -666,6 +682,7 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.stdin.on("end", () => shutdown("stdin closed"));
 process.stdin.on("close", () => shutdown("stdin closed"));
 process.on("exit", () => {
+  team.disconnect();
   if (shuttingDown) return;
   void daemonClient.disconnect();
 });

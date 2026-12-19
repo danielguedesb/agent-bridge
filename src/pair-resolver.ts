@@ -5,11 +5,13 @@ import {
   type PairEntry,
   type PairPorts,
   PairError,
+  availablePairId,
   derivePairId,
   portsForSlot,
   readRegistry,
   removePairEntry,
   resolvePair,
+  scopedPair,
   validatePairId,
 } from "./pair-registry";
 
@@ -229,7 +231,9 @@ export function resolvePairReadOnly(pairFlag: string | undefined): ReadOnlyPairR
       },
     };
   }
-  const pairId = derivePairId(cwd, name);
+  let pairId = derivePairId(cwd, name);
+  try { pairId = availablePairId(readRegistry(base).pairs, pairId); }
+  catch { /* Report the derived identity when diagnosing a broken registry. */ }
   return {
     registered: false,
     pair: {
@@ -270,10 +274,10 @@ export function findPair(base: string, pairId: string): PairEntry | null {
  *
  * Throws PAIR_ID_INVALID (via validatePairId) for a malformed flag.
  */
-export function findPairForFlag(base: string, cwd: string, flag: string): PairEntry | null {
+export function findPairForFlag(base: string, cwd: string, flag: string, pairs = readRegistry(base).pairs): PairEntry | null {
   const name = validatePairId(flag);
   const scopedId = derivePairId(cwd, name);
-  const scoped = findPair(base, scopedId);
+  const scoped = scopedPair(pairs, scopedId);
   if (scoped) return scoped;
 
   // Raw fallback uses the validated/trimmed `name` (NOT the raw `flag`) so kill/pairs
@@ -281,7 +285,7 @@ export function findPairForFlag(base: string, cwd: string, flag: string): PairEn
   // `--pair "  <id>  "` resolves to the same pair in both paths. Only reuse it when
   // the registry entry belongs to THIS cwd; cross-cwd raw matches are treated as
   // not found so pair operations stay directory-scoped.
-  const raw = findPair(base, name);
+  const raw = pairs.find(p => p.pairId.toLowerCase() === name.toLowerCase());
   return raw && raw.cwd === cwd ? raw : null;
 }
 

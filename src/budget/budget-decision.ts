@@ -16,9 +16,9 @@
  * Invariant I1: the dynamic line never pauses earlier than the pauseAt floor;
  * invariant I2: missing/stale data never opens a gate.
  *
- * Keep this file dependency-light (only ./types + ./budget-gate); it is bundled
- * into the plugin daemon.
+ * Keep this module free of I/O. It is bundled into the plugin daemon.
  */
+import { AGENT_LABEL, pct } from "./format-usage";
 import { matchingGateReset } from "./budget-gate";
 import { STALE_MAX_AGE_SEC } from "./types";
 import type {
@@ -29,14 +29,9 @@ import type {
   BudgetWindowKey,
 } from "./types";
 
-const AGENT_LABEL: Record<AgentName, string> = {
-  claude: "Claude",
-  codex: "Codex",
-};
-
 const WINDOW_LABEL: Record<BudgetWindowKey, string> = {
   fiveHour: "5h",
-  weekly: "周",
+  weekly: "weekly",
 };
 
 /** Iteration order is stable so the FIRST tripping window wins the reason. */
@@ -51,10 +46,6 @@ const FINISHING_MARGIN_MAX_PCT = 10;
 
 /** Dynamic-line ceiling (design §3.1: clamp(line, pauseAt, 99)). */
 const DYNAMIC_LINE_CEILING_PCT = 99;
-
-function pct(value: number): string {
-  return `${Math.round(value * 10) / 10}%`;
-}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -284,14 +275,14 @@ export interface AgentPauseDecision {
   window: BudgetWindowKey | null;
   /** Effective numeric dynamic line of the trigger window; null in conserve/degraded/admission. */
   line: number | null;
-  /** Human-readable Chinese reason; empty string when not paused. */
+  /** Human-readable reason; empty string when not paused. */
   reason: string;
 }
 
 const NO_PAUSE: AgentPauseDecision = { pause: false, window: null, line: null, reason: "" };
 
 function fallbackPauseReason(agent: AgentName, usage: AgentUsage, cfg: BudgetConfig): string {
-  return `${AGENT_LABEL[agent]} gateUtil ${pct(usage.gateUtil)} ≥ pauseAt ${pct(cfg.pauseAt)}（兜底判据）`;
+  return `${AGENT_LABEL[agent]} gateUtil ${pct(usage.gateUtil)} ≥ pauseAt ${pct(cfg.pauseAt)} (fallback)`;
 }
 
 /**
@@ -341,16 +332,16 @@ function buildMaximizeReason(
   verdict: WindowEntryVerdict,
   cfg: BudgetConfig,
 ): string {
-  const head = `${AGENT_LABEL[agent]} ${WINDOW_LABEL[key]}窗口 util ${pct(window.util)}`;
+  const head = `${AGENT_LABEL[agent]} ${WINDOW_LABEL[key]} window usage ${pct(window.util)}`;
   if (verdict.line !== null) {
     const rate = window.burnRate;
-    const rateText = typeof rate === "number" ? `，燃尽率≈${pct(rate)}/h` : "";
-    return `${head} ≥ 动态暂停线 ${pct(verdict.line)}${rateText}`;
+    const rateText = typeof rate === "number" ? `, burn rate ≈${pct(rate)}/h` : "";
+    return `${head} ≥ dynamic pause threshold ${pct(verdict.line)}${rateText}`;
   }
   if (verdict.admission) {
-    return `${head} 触发收尾保护硬线（≥ pauseAt ${pct(cfg.pauseAt)}）`;
+    return `${head} reached the wrap-up hard limit (≥ pauseAt ${pct(cfg.pauseAt)})`;
   }
-  return `${head} ≥ pauseAt ${pct(cfg.pauseAt)}（燃尽率采样中，退兜底判据）`;
+  return `${head} ≥ pauseAt ${pct(cfg.pauseAt)} (fallback while sampling burn rate)`;
 }
 
 /**
@@ -377,7 +368,7 @@ export function agentCanResume(usage: AgentUsage | null, cfg: BudgetConfig, now:
 /**
  * Display-only (snapshot/render): the binding dynamic line for an agent — the
  * numeric line of the fresh, confident window with the SMALLEST headroom
- * (util − line), i.e. the window closest to (or past) tripping. Returns null on
+ * (line − util), i.e. the window closest to (or past) tripping. Returns null on
  * non-decision-grade data, or when no confident window yields a numeric line
  * (degraded / admission-closed / will-not-fill). NEVER a decision input —
  * `agentShouldPause` owns the gating; this only mirrors it.
@@ -491,7 +482,7 @@ export interface AgentAdmissionDecision {
   admitClose: boolean;
   /** Window/condition that tripped (for reason + fingerprint); null when open. */
   window: BudgetWindowKey | null;
-  /** Human-readable Chinese reason; empty string when not admission-closed. */
+  /** Human-readable reason; empty string when not admission-closed. */
   reason: string;
 }
 
@@ -521,7 +512,7 @@ export function agentShouldAdmitClose(
     return {
       admitClose: true,
       window: "fiveHour",
-      reason: `${AGENT_LABEL[agent]} 5h窗口 util ${pct(fiveHour.util)} ≥ admissionAt ${pct(cfg.maximize.admissionAt)}（收尾保护：拒新任务、放收尾）`,
+      reason: `${AGENT_LABEL[agent]} 5h window usage ${pct(fiveHour.util)} ≥ admissionAt ${pct(cfg.maximize.admissionAt)} (wrap-up only)`,
     };
   }
 
@@ -531,7 +522,7 @@ export function agentShouldAdmitClose(
     return {
       admitClose: true,
       window: hard,
-      reason: `${AGENT_LABEL[agent]} ${WINDOW_LABEL[hard]}窗口触发收尾保护硬线（util 已达 targetUtil 或临近重置收尾带）`,
+      reason: `${AGENT_LABEL[agent]} ${WINDOW_LABEL[hard]} window reached the wrap-up hard limit (at targetUtil or near reset)`,
     };
   }
 
@@ -540,7 +531,7 @@ export function agentShouldAdmitClose(
     return {
       admitClose: true,
       window: "weekly",
-      reason: `${AGENT_LABEL[agent]} 周窗口 runway 低于 ${ADMISSION_WEEKLY_RUNWAY_ENTER_MULT}×收尾视野（防新长任务撞穿周额度）`,
+      reason: `${AGENT_LABEL[agent]} weekly runway below ${ADMISSION_WEEKLY_RUNWAY_ENTER_MULT}× the finishing horizon (reserve weekly quota for current work)`,
     };
   }
 

@@ -11,12 +11,14 @@
 
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
-import { readFileSync, writeFileSync } from "node:fs";
+import { CodexToolGroup, type DynamicToolHandler } from "./codex-tools";
+import { CODEX_PROXY_ROUTING } from "./collaboration-content";
+import { TEAM_TOOLS } from "./team/tools";
 import { dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { StateDirResolver } from "./state-dir";
 import { resolveCodexCommand } from "./codex-command";
-import { CODEX_ROOM_TOOLS, roomToolResult, type RoomToolResult } from "./codex-room";
+import { CODEX_ROOM_TOOLS, roomToolResult } from "./codex-room";
 import { cleanupPorts, portPidsCommand } from "./port-cleanup";
 import { createProcessLogger, type ProcessLogger } from "./process-log";
 import type { BridgeMessage } from "./types";
@@ -128,35 +130,43 @@ interface PendingRequest {
  * against.
  */
 export class CodexAdapter extends EventEmitter {
-  private roomToolsEnabled: () => boolean = () => false;
-  private roomToolHandler: ((name: string, args: unknown, valid: () => boolean) => Promise<RoomToolResult>) | null = null;
-  private pendingRoomToolThreads = new Set<number>();
-  private roomToolThreads = new Set<string>();
-  private roomToolThreadsFile = "";
+  private readonly roomTools: CodexToolGroup;
+  private readonly teamTools: CodexToolGroup;
+  private readonly toolGroups: CodexToolGroup[];
   private prepareRoomTools: (() => Promise<void>) | null = null;
   private auxiliaryThreadIds = new Set<string>();
 
-  configureRoomTools(enabled: () => boolean, handler: (name: string, args: unknown, valid: () => boolean) => Promise<RoomToolResult>, prepare?: () => Promise<void>): void {
-    this.roomToolsEnabled = enabled;
-    this.roomToolHandler = handler;
+  configureRoomTools(enabled: () => boolean, handler: DynamicToolHandler, prepare?: () => Promise<void>): void {
+    this.roomTools.enabled = enabled;
+    this.roomTools.handler = handler;
     this.prepareRoomTools = prepare ?? null;
   }
 
-  private addRoomTools(raw: string): string {
-    const message = JSON.parse(raw);
-    if (message.method === "initialize" && this.roomToolHandler) {
-      message.params ??= {};
-      message.params.capabilities = { ...message.params.capabilities, experimentalApi: true };
-    } else if (message.method === "thread/start" && this.roomToolsEnabled() &&
-      !(typeof message.id === "string" && message.id.startsWith("temporary-"))) {
-      message.params ??= {};
-      const existing = message.params.dynamicTools ?? [];
-      if (!Array.isArray(existing)) return raw;
-      // Our names are reserved; do not silently replace a caller's tools.
-      if (existing.some((tool: any) => CODEX_ROOM_TOOLS.some(ours => ours.name === tool.name))) return raw;
-      message.params.dynamicTools = [...existing, ...CODEX_ROOM_TOOLS];
-    } else return raw;
-    return JSON.stringify(message);
+  configureTeamTools(handler: DynamicToolHandler) {
+    this.teamTools.handler = async (name, args, valid) => {
+      const result = await handler(name, args, valid);
+      // Resumed threads can still have an older tool description. Deliver
+      // the active routing contract on their mandatory status check too.
+      if (name !== "team_status" || !result.success) return result;
+      return { ...result, contentItems: [...result.contentItems, { type: "inputText", text: CODEX_PROXY_ROUTING }] };
+    };
+  }
+
+  get hasTeamTools() {
+    return !!this.threadId && this.teamTools.threads.has(this.threadId);
+  }
+
+  private addDynamicTools(message: { id: unknown; params?: { dynamicTools?: unknown } }, proxyId: number) {
+    if (typeof message.id === "string" && message.id.startsWith("temporary-")) return;
+    const existing = message.params?.dynamicTools ?? [];
+    if (!Array.isArray(existing)) return;
+    const groups = this.toolGroups.filter(group =>
+      group.handler && group.enabled() && !existing.some(tool => group.offers(tool?.name))
+    );
+    if (!groups.length) return;
+    message.params ??= {};
+    message.params.dynamicTools = [...existing, ...groups.flatMap(group => group.tools)];
+    for (const group of groups) group.pending.add(proxyId);
   }
   private static readonly RESPONSE_TRACKING_TTL_MS = 30000;
 
@@ -311,11 +321,11 @@ export class CodexAdapter extends EventEmitter {
     this.appPort = appPort;
     this.proxyPort = proxyPort;
     this.logFile = logFile;
-    this.roomToolThreadsFile = join(dirname(logFile), "codex-room-threads.json");
-    try {
-      const threads = JSON.parse(readFileSync(this.roomToolThreadsFile, "utf8"));
-      if (Array.isArray(threads)) this.roomToolThreads = new Set(threads.filter(id => typeof id === "string").slice(-500));
-    } catch { /* first run */ }
+    this.roomTools = new CodexToolGroup(CODEX_ROOM_TOOLS, join(dirname(logFile), "codex-room-threads.json"));
+    const tools = TEAM_TOOLS.map(tool => tool.name === "team_status"
+      ? { ...tool, description: tool.description + "\n" + CODEX_PROXY_ROUTING } : tool);
+    this.teamTools = new CodexToolGroup(tools, join(dirname(logFile), "codex-team-threads.json"));
+    this.toolGroups = [this.roomTools, this.teamTools];
     this.logger = createProcessLogger({ component: "CodexAdapter", logFile: this.logFile });
   }
 
@@ -1521,8 +1531,6 @@ export class CodexAdapter extends EventEmitter {
       return;
     }
 
-    try { data = this.addRoomTools(data); } catch { /* malformed input remains the upstream's responsibility */ }
-
     // Check if this is a response to a server-originated request
     try {
       const parsed = JSON.parse(data);
@@ -1562,6 +1570,11 @@ export class CodexAdapter extends EventEmitter {
     try {
       const parsed = JSON.parse(data);
       detectedMethod = typeof parsed.method === "string" ? parsed.method : undefined;
+      if (detectedMethod === "initialize" && this.toolGroups.some(group => group.handler)) {
+        parsed.params ??= {};
+        parsed.params.capabilities = { ...parsed.params.capabilities, experimentalApi: true };
+        data = JSON.stringify(parsed);
+      }
     } catch {}
 
     // When TUI sends `initialize`, reconnect app-server to give it a fresh
@@ -1635,10 +1648,9 @@ export class CodexAdapter extends EventEmitter {
       // Rewrite request id to globally unique proxy id
       if (parsed.id !== undefined && parsed.method) {
         const proxyId = this.nextProxyId++;
-        if (parsed.method === "thread/start" && Array.isArray(parsed.params?.dynamicTools) &&
-          CODEX_ROOM_TOOLS.every(ours => parsed.params.dynamicTools.some((tool: any) => tool.name === ours.name && tool.description === ours.description))) {
-          this.pendingRoomToolThreads.add(proxyId);
-        }
+        // Keep buffered requests unmodified until final dispatch. Caller tools
+        // can have the same schema as ours, so only own groups we added here.
+        if (parsed.method === "thread/start") this.addDynamicTools(parsed, proxyId);
         this.upstreamToClient.set(proxyId, { connId, clientId: parsed.id });
         this.trackPendingRequest(parsed, connId, proxyId);
         // P1 #5: remember initialize request proxy ids so the matching response
@@ -1786,19 +1798,21 @@ export class CodexAdapter extends EventEmitter {
 
   private handleServerRequest(parsed: AppServerRequest, raw: string): void {
     const toolParams = parsed.params as { tool?: string; namespace?: string | null; arguments?: unknown; threadId?: string } | undefined;
-    if (parsed.method === "item/tool/call" && !toolParams?.namespace && this.roomToolThreads.has(toolParams?.threadId ?? "") && CODEX_ROOM_TOOLS.some(tool => tool.name === toolParams?.tool) && this.roomToolHandler) {
+    const handler = this.toolGroups.find(group =>
+      group.threads.has(toolParams?.threadId ?? "") && group.offers(toolParams?.tool),
+    )?.handler;
+    if (parsed.method === "item/tool/call" && !toolParams?.namespace && handler) {
       const socket = this.appServerWs;
       const id = parsed.id;
-      const handler = this.roomToolHandler;
       const tui = this.tuiWs;
       const stillValid = () => !!tui && this.tuiWs === tui && socket === this.appServerWs && socket?.readyState === WebSocket.OPEN && toolParams?.threadId === this.threadId;
       void Promise.resolve().then(() => {
-        if (!stillValid()) return roomToolResult(false, "Room tool request belongs to an inactive session");
+        if (!stillValid()) return roomToolResult(false, "Tool request belongs to an inactive session");
         return handler(toolParams!.tool!, toolParams?.arguments, stillValid);
       }).catch(error => roomToolResult(false, String(error))).then(result => {
         // Never send a late response to a new connection that may reuse this server id.
         if (socket && socket === this.appServerWs && socket.readyState === WebSocket.OPEN) {
-          try { socket.send(JSON.stringify({ id, result })); } catch { this.log("Room tool response socket closed"); }
+          try { socket.send(JSON.stringify({ id, result })); } catch { this.log("Tool response socket closed"); }
         }
       });
       return;
@@ -1890,15 +1904,8 @@ export class CodexAdapter extends EventEmitter {
   private handleAppServerResponse(parsed: AppServerResponse, raw: string): string | null {
     const responseId = parsed.id;
     const numericId = this.normalizeNumericId(responseId);
-    if (this.pendingRoomToolThreads.delete(numericId) && !parsed.error) {
-      const threadId = (parsed.result as { thread?: { id?: string } } | undefined)?.thread?.id;
-      if (threadId) {
-        this.roomToolThreads.add(threadId);
-        if (this.roomToolThreads.size > 500) this.roomToolThreads.delete(this.roomToolThreads.values().next().value!);
-        try { writeFileSync(this.roomToolThreadsFile, JSON.stringify([...this.roomToolThreads]), { mode: 0o600 }); }
-        catch { this.log("Could not persist Codex room tool registration; use --new after restarting"); }
-      }
-    }
+    const createdId = parsed.error ? undefined : (parsed.result as { thread?: { id?: string } } | undefined)?.thread?.id;
+    for (const group of this.toolGroups) group.register(numericId, createdId, message => this.log(message));
     const mapping = !isNaN(numericId) ? this.upstreamToClient.get(numericId) : undefined;
 
     if (mapping) {
@@ -2681,7 +2688,7 @@ export class CodexAdapter extends EventEmitter {
   }
 
   private clearResponseTrackingState() {
-    this.pendingRoomToolThreads.clear();
+    for (const group of this.toolGroups) group.pending.clear();
     this.clearTransientResponseTrackingState();
     this.serverRequestToProxy.clear();
     this.pendingServerRequests = [];
@@ -2698,7 +2705,7 @@ export class CodexAdapter extends EventEmitter {
    * be rejected upstream, which is precisely what the A' experiment tests.
    */
   private clearResponseTrackingStateForAppServerReconnect() {
-    this.pendingRoomToolThreads.clear();
+    for (const group of this.toolGroups) group.pending.clear();
     this.clearTransientResponseTrackingState();
     for (const pending of this.serverRequestToProxy.values()) {
       this.pendingServerRequests.push({

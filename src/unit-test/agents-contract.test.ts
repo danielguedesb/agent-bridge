@@ -7,15 +7,10 @@ import {
   isFreshAgentsMdContract,
 } from "../agents-contract";
 
-const FRESH_BODY = [
-  "<!-- AgentBridge:start -->",
-  "AgentBridge is a transparent proxy.",
-  "Do not bypass it.",
-  "Use sendToClaude to talk back.",
-  "Git operations are handled by Claude.",
-  "Roles: Implementer, Executor, Verifier.",
-  "<!-- AgentBridge:end -->",
-].join("\n");
+import { AGENTS_MD_SECTION, MARKER_ID } from "../collaboration-content";
+import { upsertMarkedSection } from "../marker-section";
+
+const FRESH_BODY = upsertMarkedSection("", MARKER_ID, AGENTS_MD_SECTION);
 
 describe("agents contract (read-only)", () => {
   test("missing AGENTS.md is never created and reports not-fresh", () => {
@@ -63,6 +58,10 @@ describe("agents contract (read-only)", () => {
 
   test("isFreshAgentsMdContract recognizes a complete contract block", () => {
     expect(isFreshAgentsMdContract(FRESH_BODY)).toBe(true);
+    expect(isFreshAgentsMdContract(FRESH_BODY.replaceAll("\n", "\r\n"))).toBe(true);
+    expect(isFreshAgentsMdContract(FRESH_BODY + FRESH_BODY)).toBe(false);
+    expect(isFreshAgentsMdContract(FRESH_BODY.replace("team_inbox", "old tool"))).toBe(false);
+    expect(isFreshAgentsMdContract(AGENTS_MD_SECTION)).toBe(false);
     expect(isFreshAgentsMdContract("# Rules\n")).toBe(false);
     expect(
       isFreshAgentsMdContract("<!-- AgentBridge:start -->\nold\n<!-- AgentBridge:end -->"),

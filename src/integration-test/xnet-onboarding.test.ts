@@ -79,14 +79,14 @@ async function machineA(): Promise<{
   return { dirA, dbPathA, storeA, broker, url: `ws://127.0.0.1:${port}/ws`, ROOM };
 }
 
-describe("跨机 onboarding 端到端（多独立 store，绝不共享）", () => {
+describe("Cross-machine onboarding with independent stores", () => {
   let cleanup: Array<() => void | Promise<void>> = [];
   afterEach(async () => {
     for (const fn of cleanup.reverse()) await fn();
     cleanup = [];
   });
 
-  test("store A 签发的 token 装到独立 store B → join → 连 broker → B 收到房间事件；B 本地零房间/零成员", async () => {
+  test("B uses a token issued by A to join and receive room events with no local rooms or members", async () => {
     const A = await machineA();
     cleanup.push(() => A.broker.stop(), () => A.storeA.close(), () => rmSync(A.dirA, { recursive: true, force: true }));
 
@@ -141,19 +141,19 @@ describe("跨机 onboarding 端到端（多独立 store，绝不共享）", () =
       dbPath: A.dbPathA,
       cwd: A.dirA,
       brokerUrl: A.url,
-      argv: ["--summary", "跨机契约 auth/v1", "--repo", "app", "--unblocks", "bob@x.com"],
+      argv: ["--summary", "Remote contract auth/v1", "--repo", "app", "--unblocks", "bob@x.com"],
     });
     expect(res.status).toBe("published");
     expect(res.roomId).toBe(A.ROOM);
 
     // ---- B receives it — delivered across two physically separate stores ----
-    await waitFor(() => emitted.some((t) => t.includes("跨机契约 auth/v1")));
-    const hit = emitted.find((t) => t.includes("跨机契约 auth/v1"))!;
-    expect(hit).toContain("🏁 完成任务");
+    await waitFor(() => emitted.some((t) => t.includes("Remote contract auth/v1")));
+    const hit = emitted.find((t) => t.includes("Remote contract auth/v1"))!;
+    expect(hit).toContain("🏁 Completed task");
     expect(hit).toContain("app");
   });
 
-  test("边机本地自签的 token（不在 broker store A）被 broker 拒——这正是修复前的根因", async () => {
+  test("Broker rejects tokens issued locally by the edge and absent from the broker store", async () => {
     const A = await machineA();
     cleanup.push(() => A.broker.stop(), () => A.storeA.close(), () => rmSync(A.dirA, { recursive: true, force: true }));
 

@@ -1,5 +1,7 @@
-export const RESUME_PROMPT =
-  "额度窗口已刷新，继续上次未完成的任务：从 .agent/checkpoint.md 的「下一步」接着做；完成后停下并标 DONE。";
+const NEXT_STEP =
+  'Continue unfinished work from "Next steps" in .agent/checkpoint.md. When finished, stop and mark DONE.';
+
+export const RESUME_PROMPT = `The quota window has reset. ${NEXT_STEP}`;
 
 /**
  * Claude-side resume directive (PR4 channel push). Unlike the Codex variant
@@ -11,8 +13,7 @@ export const RESUME_PROMPT =
  */
 export function claudeResumePrompt(resumeId: string): string {
   return (
-    "额度窗口已刷新。" +
-    `请先调用 ack_resume(resume_id="${resumeId}", status="resumed") 确认已收到本通知（ACK = 已接收，不是完成，请立即调用，不要等任务做完），` +
-    "再从 .agent/checkpoint.md 的「下一步」接着做；完成后停下并标 DONE。"
+    `The quota window has reset. Call ack_resume(resume_id="${resumeId}", status="resumed") immediately ` +
+    `to acknowledge receipt before starting work. ${NEXT_STEP}`
   );
 }

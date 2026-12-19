@@ -107,7 +107,7 @@ describe("agentShouldAdmitClose — close triggers", () => {
     );
     expect(d.admitClose).toBe(true);
     expect(d.window).toBe("weekly");
-    expect(d.reason).toContain("收尾保护硬线");
+    expect(d.reason).toContain("wrap-up hard limit");
   });
 
   test("(3) weekly will-fill + runway < 2×finishingHorizon closes, attributes weekly", () => {
@@ -279,7 +279,7 @@ describe("classifyAdmission — M2 round-1 fixes", () => {
     return computeBudgetState(claudeU, codexU, CFG, NOW);
   }
 
-  test("a rate-limit-held admission side reports the 限流 reason, not the hysteresis-band reason", () => {
+  test("a rate-limit-held admission side reports the rate-limit reason, not the hysteresis-band reason", () => {
     const r1 = classifyAdmission(INITIAL_ADMISSION_STATE, stateFor2(null, usage({ fiveHour: win(86, 3) })), CFG);
     expect(r1.next.side).toBe("codex");
     // util dropped below admissionAt − hysteresis BUT rate-limited → held closed.
@@ -287,8 +287,8 @@ describe("classifyAdmission — M2 round-1 fixes", () => {
     rl.rateLimitedUntil = NOW + 600;
     const r2 = classifyAdmission(r1.next, stateFor2(null, rl), CFG);
     expect(r2.next.side).toBe("codex"); // held
-    expect(r2.next.reason).toContain("限流");
-    expect(r2.next.reason).not.toContain("出闸滞回带");
+    expect(r2.next.reason).toContain("rate-limit");
+    expect(r2.next.reason).not.toContain("hysteresis band");
   });
 
   test("dedup keys on the gate-explaining window: a weekly-trigger close survives a 5h reset (no re-emit)", () => {

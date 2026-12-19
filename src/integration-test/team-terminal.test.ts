@@ -1,0 +1,1153 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Terminal } from "@xterm/headless";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { encodeClaudeProjectDir } from "../claude-session";
+import { isProcessAlive } from "../process-lifecycle";
+import { listWorkspaces } from "../team/workspace";
+import { labelSeat, savedTeam } from "../team/lineup";
+import { attach, resize, sessions, stopSessions } from "../team/sessions";
+import { TeamStore } from "../team/store";
+
+const cli = join(import.meta.dir, "..", "cli.ts");
+let dir: string;
+let root: string;
+let env: NodeJS.ProcessEnv;
+
+async function waitFor(condition: () => boolean, label: string) {
+  const end = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error("Timeout waiting for " + label);
+    await Bun.sleep(30);
+  }
+}
+
+async function initialSize() {
+  const path = join(dir, "probe.size");
+  await waitFor(() => existsSync(path) && !!readFileSync(path, "utf8").trim(), "initial PTY size");
+  return readFileSync(path, "utf8").trim();
+}
+
+async function command(...args: string[]) {
+  const proc = Bun.spawn([process.execPath, cli, ...args], { cwd: dir, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const result = await proc.exited;
+  if (result !== 0) throw new Error(await new Response(proc.stderr).text());
+  return new Response(proc.stdout).text();
+}
+
+function stubInteractiveClients(beforeReady = "") {
+  for (const name of ["claude", "codex", "agy"]) {
+    writeFileSync(join(dir, "bin", name), `#!/bin/bash
+printf '%s\\0' "$@" > "$HOME/$AGENTBRIDGE_UNIT.args"
+${beforeReady}
+echo $$ >> "$HOME/$AGENTBRIDGE_UNIT.starts"
+echo "ready-$AGENTBRIDGE_UNIT"
+while read -r line; do echo "$line" >> "$HOME/$AGENTBRIDGE_UNIT.input"; done
+`, { mode: 0o700 });
+  }
+}
+
+function transcript(...parts: string[]) {
+  const file = join(dir, ...parts);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "{}\n");
+}
+
+function nativeArgs(id: string) {
+  return readFileSync(join(dir, id + ".args"), "utf8").split("\0").slice(0, -1);
+}
+
+const names = (status: { units: { id: string }[] }) => status.units.map(u => u.id);
+
+describe.skipIf(process.platform === "win32")("native room sessions", () => {
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "abg-terminal-"));
+    root = join(dir, "state");
+    mkdirSync(join(dir, "bin"));
+    env = { AGENTBRIDGE_BASE_DIR: root, HOME: dir, PATH: join(dir, "bin") + ":" + process.env.PATH };
+    writeFileSync(join(dir, "bin", "probe"), `#!/bin/bash
+echo $$ > "$HOME/$AGENTBRIDGE_UNIT.pid"
+stty size > "$HOME/$AGENTBRIDGE_UNIT.size"
+echo -e "\\033[33mready-$AGENTBRIDGE_UNIT\\033[0m"
+while read -r line; do
+  if [[ "$line" == $'\\a'delta ]]; then line="bell-delta"; fi
+  echo "unit=$AGENTBRIDGE_UNIT input=$line size=$(stty size)"
+done
+`, { mode: 0o700 });
+  });
+  afterEach(async () => {
+    for (const room of listWorkspaces(root)) await stopSessions(room.dir);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("starts the client at the actual room size before its first draw", async () => {
+    let output = "";
+    const view = Bun.spawn([process.execPath, cli, "start", "probe"], {
+      cwd: dir, env,
+      terminal: { cols: 143, rows: 45, data(_, bytes) { output += Buffer.from(bytes).toString(); } },
+    });
+    const tty = view.terminal!;
+    try {
+      await waitFor(() => output.includes("AgentBridge"), "dashboard");
+      expect(await initialSize()).toBe("45 121");
+      tty.write("Q");
+      expect(await view.exited).toBe(0);
+    } finally {
+      if (view.exitCode === null) view.kill();
+      tty.close();
+    }
+  }, 10000);
+
+  test("an empty dashboard offers a clickable N to start the first room in the current directory", async () => {
+    stubInteractiveClients();
+    let output = "";
+    const view = Bun.spawn([process.execPath, cli, "attach"], {
+      cwd: dir, env,
+      terminal: { cols: 120, rows: 32, data(_, bytes) { output += Buffer.from(bytes).toString(); } },
+    });
+    const tty = view.terminal!;
+    try {
+      await waitFor(() => Bun.stripANSI(output).includes("N New room"), "empty dashboard actions");
+      expect(output).toContain("No local rooms yet.");
+      expect(listWorkspaces(root)).toHaveLength(0);
+      tty.write("\x1b[<0;4;31M\x1b[<0;4;31m");
+      await waitFor(() => output.includes("New room name"), "name prompt");
+      tty.write("first");
+      await waitFor(() => Bun.stripANSI(output).includes("› first"), "typed name");
+      tty.write("\r");
+      await waitFor(() => Bun.stripANSI(output).includes("/ first"), "first room");
+      const [room] = listWorkspaces(root);
+      expect(room.cwd).toBe(realpathSync(dir));
+      expect(sessions(room.dir).map(s => s.id).sort()).toEqual(["agy", "claude", "codex"]);
+      tty.write("Q");
+      expect(await view.exited).toBe(0);
+    } finally {
+      if (view.exitCode === null) view.kill();
+      tty.close();
+    }
+  }, 10000);
+
+  test("dashboard N creates a room in the selected Git subdirectory after just the name", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, stdio: "pipe" });
+    git("init", "-b", "main");
+    git("-c", "user.name=Room test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+      "-c", "core.hooksPath=" + join(dir, "unused"), "commit", "--allow-empty", "-m", "init");
+    stubInteractiveClients();
+    const nested = join(dir, "feature");
+    mkdirSync(nested);
+    let output = "";
+    const view = Bun.spawn([process.execPath, cli, "start", "probe", "--save"], {
+      cwd: nested, env,
+      terminal: { cols: 120, rows: 32, data(_, bytes) { output += Buffer.from(bytes).toString(); } },
+    });
+    const tty = view.terminal!;
+    try {
+      await waitFor(() => output.includes("AgentBridge"), "dashboard");
+      tty.write("N");
+      await waitFor(() => output.includes("New room name"), "name prompt");
+      tty.write("secondary");
+      await waitFor(() => Bun.stripANSI(output).includes("› secondary"), "typed name");
+      output = "";
+      tty.write("\r");
+      await waitFor(() => Bun.stripANSI(output).includes("/ secondary") || output.includes("Base ref"), "room creation");
+      expect(output).not.toContain("Base ref");
+      const room = listWorkspaces(root).find(r => r.name === "secondary")!;
+      expect(room.cwd).toBe(realpathSync(nested));
+      expect(sessions(room.dir).map(s => s.id)).toEqual(["probe"]);
+      tty.write("Q");
+      expect(await view.exited).toBe(0);
+    } finally {
+      if (view.exitCode === null) view.kill();
+      tty.close();
+    }
+  }, 10000);
+
+  function attachDashboard() {
+    const cols = 130, rows = 30;
+    const screen = new Terminal({ cols, rows, allowProposedApi: true });
+    const view = Bun.spawn([process.execPath, cli, "attach"], {
+      cwd: dir, env, terminal: { cols, rows, data(_, bytes) { screen.write(Buffer.from(bytes)); } },
+    });
+    const tty = view.terminal!;
+    const lines = () => Array.from({ length: rows }, (_, y) =>
+      screen.buffer.active.getLine(y)!.translateToString(true));
+    const visible = (text: string) => waitFor(() => lines().some(line => line.includes(text)), text);
+    async function click(text: string, split = false) {
+      await visible(text);
+      const current = lines();
+      const y = current.findIndex(line => line.includes(text));
+      const x = current[y].indexOf(text);
+      const point = `;${x + 1};${y + 1}`;
+      tty.write("\x1b[<0" + point);
+      if (split) await Bun.sleep(60);
+      tty.write("M\x1b[<0" + point + "m");
+    }
+    async function requestExit() {
+      tty.write("\x11");
+      await visible("Esc Cancel");
+      const current = lines().join("\n");
+      expect(current).toContain("Stop");
+      expect(current).toContain("exit");
+    }
+    async function detach() {
+      tty.write("Q");
+      expect(await view.exited).toBe(0);
+    }
+    function dispose() {
+      if (view.exitCode === null) view.kill();
+      tty.close();
+      screen.dispose();
+    }
+    return { rows, lines, tty, visible, click, requestExit, exited: view.exited, detach, dispose };
+  }
+
+  function stubRawProbe() {
+    writeFileSync(join(dir, "bin", "probe"), `#!/bin/bash
+stty raw -echo
+printf '\\033[?1hready-%s!' "$AGENTBRIDGE_UNIT"
+exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
+`, { mode: 0o700 });
+  }
+
+  test("Ctrl+Q waits for only the selected room to stop, exits and allows exact resume", async () => {
+    stubInteractiveClients("trap 'sleep 0.2; : > \"$HOME/claude.stopped\"; exit' TERM");
+    await command("start", "probe", "--detach");
+    const main = listWorkspaces(root)[0];
+    const other = sessions(main.dir);
+    const start = (...clients: string[]) => command("start", "--room", "tests", ...clients, "--detach");
+    const { cwd } = JSON.parse(await start("claude", "probe"));
+    const selected = listWorkspaces(root).find(room => room.name === "tests")!;
+    const original = sessions(selected.dir);
+    expect(original).toHaveLength(2);
+    await waitFor(() => existsSync(join(dir, "claude.starts")), "initial Claude launch");
+    const args = nativeArgs("claude");
+    expect(args).toContain("--session-id");
+    const id = args[args.indexOf("--session-id") + 1];
+    transcript(".claude", "projects", encodeClaudeProjectDir(cwd), id + ".jsonl");
+    const { visible, tty, requestExit, exited, dispose } = attachDashboard();
+    try {
+      await visible("/ main");
+      tty.write("\x1b[C");
+      await visible("/ tests");
+      await requestExit();
+      tty.write("\x1b");
+      await visible("Q Detach");
+      await visible("/ tests");
+      expect(sessions(selected.dir)).toEqual(original);
+      await requestExit();
+      tty.write("\r");
+      expect(await exited).toBe(0);
+      expect(existsSync(join(dir, "claude.stopped"))).toBeTrue();
+      expect(sessions(selected.dir)).toHaveLength(0);
+      expect(sessions(main.dir)).toEqual(other);
+    } finally { dispose(); }
+    rmSync(join(dir, "claude.starts"));
+    expect(names(JSON.parse(await start()))).toEqual(["claude", "probe"]);
+    await waitFor(() => existsSync(join(dir, "claude.starts")), "Claude restart");
+    expect(nativeArgs("claude").slice(-2)).toEqual(["--resume", id]);
+  }, 15000);
+
+  test("Ctrl+Q can be cancelled from help and from a partially entered room name", async () => {
+    await command("start", "probe", "--detach");
+    const { click, visible, tty, requestExit, detach, dispose } = attachDashboard();
+    try {
+      await click("? Help");
+      await visible("Close shortcuts");
+      await requestExit();
+      await click("Esc Cancel");
+      await visible("Close shortcuts");
+      tty.write("?");
+      await click("N New room");
+      await visible("New room name");
+      tty.write("unfinished");
+      await visible("unfinished▌");
+      tty.write("\x11");
+      await visible("Stop 1 managed agent");
+      tty.write("\x1b");
+      await visible("unfinished▌");
+      tty.write("\x1b");
+      await visible("Q Detach");
+      await detach();
+      expect(listWorkspaces(root)).toHaveLength(1);
+    } finally { dispose(); }
+  }, 10000);
+
+  test("Ctrl+Q rejects a changed roster until the operator reconfirms from an agent", async () => {
+    await command("start", "probe", "--detach");
+    const room = listWorkspaces(root)[0];
+    const { click, visible, tty, requestExit, exited, dispose } = attachDashboard();
+    try {
+      await visible("/ main");
+      await requestExit();
+      await visible("Stop 1 managed agent");
+      await command("add", "probe", "--detach");
+      const current = sessions(room.dir);
+      expect(current).toHaveLength(2);
+      tty.write("\r");
+      await visible("The room changed");
+      expect(sessions(room.dir)).toEqual(current);
+      await click("probe-2");
+      await visible("› probe-2");
+      await click("Enter Open");
+      await visible("ready-probe-2");
+      await requestExit();
+      await visible("Stop 2 managed agents");
+      tty.write("\r");
+      expect(await exited).toBe(0);
+      expect(sessions(room.dir)).toHaveLength(0);
+    } finally { dispose(); }
+  }, 15000);
+
+  test("stopping an interactive agent kills a same-group helper that ignores TERM and redirects stdio", async () => {
+    const pidFile = join(dir, "helper.pid");
+    writeFileSync(join(dir, "bin", "probe"), `#!/bin/bash
+trap 'exit' TERM
+/bin/bash -c 'trap "" TERM HUP; echo $$ > "$HOME/helper.pid"; exec sleep 15' </dev/null >/dev/null 2>&1 &
+wait
+`, { mode: 0o700 });
+    await command("start", "probe", "--detach");
+    await waitFor(() => existsSync(pidFile) && !!readFileSync(pidFile, "utf8").trim(), "interactive helper");
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(isProcessAlive(pid)).toBeTrue();
+    expect(await command("stop")).toContain("Stopped 1");
+    await waitFor(() => !isProcessAlive(pid), "TERM-resistant helper to exit");
+  }, 15000);
+
+  test("Ctrl+Q cancellation restores the same agent and a second press passes through in full screen", async () => {
+    stubRawProbe();
+    await command("start", "probe", "probe", "--detach");
+    const room = listWorkspaces(root)[0];
+    const original = sessions(room.dir);
+    const { click, visible, tty, lines, requestExit, detach, dispose } = attachDashboard();
+    const fullScreen = () => waitFor(() => lines().includes("ready-probe-2!"), "full-screen probe-2");
+    try {
+      await click("probe-2");
+      await visible("› probe-2");
+      await click("Enter Open");
+      await visible("ready-probe-2!");
+      await requestExit();
+      tty.write("\x1b");
+      await visible("ready-probe-2!");
+      await visible("Ctrl+G");
+      tty.write("\x1b[18~");
+      await fullScreen();
+      await requestExit();
+      tty.write("\x1b");
+      await fullScreen();
+      const capture = join(dir, "probe-2.input");
+      expect(readFileSync(capture, "utf8")).toBe("");
+      await requestExit();
+      tty.write("\x11");
+      await fullScreen();
+      tty.write("z");
+      await waitFor(() => readFileSync(capture, "utf8") === "\x11z", "one native Ctrl+Q followed by input");
+      tty.write("\x07");
+      await visible("Q Detach");
+      await detach();
+      expect(sessions(room.dir)).toEqual(original);
+    } finally { dispose(); }
+  }, 15000);
+
+  test("X stops only the selected agent and Q detaches from its running peer", async () => {
+    await command("start", "probe", "probe", "--detach");
+    const room = listWorkspaces(root)[0];
+    const peer = sessions(room.dir).find(session => session.id === "probe")!;
+    const { click, visible, tty, detach, dispose } = attachDashboard();
+    try {
+      await click("probe-2");
+      await visible("› probe-2");
+      tty.write("X");
+      await visible("Stop probe-2? Type yes");
+      tty.write("yes");
+      await visible("› yes▌");
+      tty.write("\r");
+      await waitFor(() => sessions(room.dir).length === 1, "selected agent to stop");
+      await visible("Q Detach");
+      await detach();
+      expect(sessions(room.dir)).toEqual([peer]);
+    } finally { dispose(); }
+  }, 10000);
+
+  test("Ctrl+S and Ctrl+A cycle in opposite directions and reach the agent in full screen", async () => {
+    stubRawProbe();
+    await command("start", "probe", "probe", "probe", "--detach");
+    const { visible, lines, tty, click, detach, dispose } = attachDashboard();
+    try {
+      await click("Enter Open");
+      await visible("ready-probe!");
+      for (const id of ["probe-2", "probe-3", "probe"]) {
+        tty.write("\x13");
+        await visible("ready-" + id + "!");
+      }
+      for (const id of ["probe-3", "probe-2"]) {
+        tty.write("\x01");
+        await visible("ready-" + id + "!");
+      }
+      tty.write("\x1b[18~");
+      await waitFor(() => lines().includes("ready-probe-2!"), "full-screen probe-2");
+      const capture = join(dir, "probe-2.input");
+      tty.write("\x13");
+      await waitFor(() => existsSync(capture) && readFileSync(capture, "utf8") === "\x13", "native Ctrl+S");
+      tty.write("\x01");
+      await waitFor(() => readFileSync(capture, "utf8") === "\x13\x01", "native Ctrl+A");
+      tty.write("\x07");
+      await visible("Q Detach");
+      await detach();
+    } finally { dispose(); }
+  }, 15000);
+
+  test("arrows navigate the dashboard and reach the active terminal unchanged", async () => {
+    stubRawProbe();
+    await command("start", "probe", "probe", "--detach");
+    await command("team", "--room", "tests", "goal", "Review navigation");
+    const { visible, tty, detach, dispose } = attachDashboard();
+    try {
+      await visible("/ main");
+      tty.write("\x1b[C");
+      await visible("/ tests");
+      tty.write("\x1bO");
+      await Bun.sleep(20);
+      tty.write("D");
+      await visible("/ main");
+      tty.write("\x1b[B");
+      await visible("› probe-2");
+      tty.write("\x1b[A");
+      await visible("› probe ");
+      tty.write("\x1bOB\r");
+      await visible("ready-probe-2");
+      const arrows = "\x1bOA\x1bOB\x1bOC\x1bOD";
+      const capture = join(dir, "probe-2.input");
+      tty.write(arrows);
+      await waitFor(() => existsSync(capture) && readFileSync(capture, "utf8") === arrows, "native arrow keys");
+      tty.write("\x07\x1bOC");
+      await visible("/ tests");
+      expect(readFileSync(capture, "utf8")).toBe(arrows);
+      tty.write("\x1b");
+      await Bun.sleep(10);
+      tty.write("[D");
+      await visible("/ main");
+      await detach();
+    } finally { dispose(); }
+  }, 15000);
+
+  test("dashboard clicks select a room and client, activate actions and return from the sidebar", async () => {
+    await command("start", "probe", "probe", "--detach");
+    await command("team", "--room", "tests", "goal", "Review navigation");
+    const { rows, lines, tty, visible, click, detach, dispose } = attachDashboard();
+    try {
+      await click("N New room", true);
+      await visible("New room name");
+      await click("Esc Cancel");
+      await visible("N New room");
+      await click("    tests");
+      await visible("Review navigation");
+      await visible("Enter Reopen");
+      await click("    main");
+      await visible("Enter Open");
+      await click("probe-2");
+      await visible("› probe-2");
+      await click("Enter Open");
+      await visible("ready-probe-2");
+      await click("←");
+      await visible("N New room");
+      await click("Enter Open");
+      await visible("ready-probe-2");
+      await visible("Ctrl+G");
+      expect(lines()[rows - 2]).toContain("Rooms");
+      expect(lines()[rows - 1]).not.toContain("Rooms");
+      await click("Ctrl+G");
+      await visible("N New room");
+      await click("+ Add agent");
+      await visible("Agent command");
+      tty.write("\x1b");
+      await visible("G Goal");
+      await click("G Goal");
+      await visible("Objective ›");
+      await click("Esc Cancel");
+      await visible("? Help");
+      await click("? Help");
+      await visible("Close shortcuts");
+      await click("Close shortcuts");
+      await visible("Q Detach");
+      await detach();
+    } finally { dispose(); }
+  }, 15000);
+
+  test("renaming a live room keeps its agents and frees the old name for an independent room", async () => {
+    stubInteractiveClients();
+    const goal = "Prepare the release";
+    await command("start", "probe", "--goal", goal, "--detach");
+    const live = () => sessions(listWorkspaces(root)[0].dir);
+    const original = live();
+    expect(original).toHaveLength(1);
+    const { click, visible, lines, tty, detach, dispose } = attachDashboard();
+    try {
+      await visible("/ main");
+      await click("R Rename room");
+      await visible("› ▌");
+      const prompt = lines().find(line => line.includes("› ▌"));
+      expect(prompt).toContain("Rename room");
+      expect(prompt).toContain("main");
+      tty.write("release");
+      await visible("› release▌");
+      tty.write("\r");
+      await visible("/ release");
+      await click("Enter Open");
+      await visible("ready-probe");
+      await visible("/ release");
+      expect(live()).toEqual(original);
+      await click("Ctrl+G");
+      await visible("Q Detach");
+      await detach();
+    } finally { dispose(); }
+
+    const plan = async (name: string) => JSON.parse(await command("start", "--room", name, "--plan"));
+    const release = await plan("release");
+    expect(release).toMatchObject({ name: "release", existing: true, clients: ["probe"], launch: [] });
+    expect(sessions(release.dir)).toEqual(original);
+    const main = await plan("main");
+    expect(main).toMatchObject({ name: "main", existing: false });
+    expect(main.dir).not.toBe(release.dir);
+    await expect(command("attach", "--room", "main")).rejects.toThrow("No room named");
+
+    const second = JSON.parse(await command("start", "--room", "main", "probe", "--goal", "Audit tests", "--detach"));
+    expect(second).toMatchObject({ room: "main", goal: "Audit tests", units: [{ id: "probe" }] });
+    const fresh = sessions(main.dir);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].pid).not.toBe(original[0].pid);
+    const reopened = JSON.parse(await command("start", "--room", "release", "--detach"));
+    expect(reopened).toMatchObject({ room: "release", goal, units: [{ id: "probe" }] });
+    expect(sessions(release.dir)).toEqual(original);
+  }, 15000);
+
+  test("Enter reopens a stopped room with its saved agents", async () => {
+    stubInteractiveClients();
+    await command("start", "probe", "--detach");
+    await command("stop");
+    const { visible, tty, detach, dispose } = attachDashboard();
+    try {
+      await visible("Enter Reopen");
+      tty.write("\r");
+      await visible("Start these agents");
+      await visible("› probe▌");
+      tty.write("\r");
+      await visible("Enter Open");
+      expect(sessions(listWorkspaces(root)[0].dir).map(s => s.id)).toEqual(["probe"]);
+      await detach();
+    } finally { dispose(); }
+  }, 15000);
+
+  test("a running agent's label survives a room restart and can be cleared without changing its ID", async () => {
+    stubInteractiveClients();
+    await command("start", "probe", "probe", "--detach");
+    const [room] = listWorkspaces(root);
+    const original = sessions(room.dir).find(s => s.id === "probe-2")!;
+    const first = attachDashboard();
+    try {
+      await first.click("probe-2");
+      await first.visible("› probe-2");
+      await first.click("L Label agent");
+      await first.visible("Label for probe-2");
+      first.tty.write("Parser");
+      await first.visible("› Parser▌");
+      first.tty.write("\r");
+      await first.visible("Parser · probe-2");
+      expect(sessions(room.dir)).toContainEqual(original);
+      await first.click("Enter Open");
+      await first.visible("ready-probe-2");
+      await first.visible("› Parser");
+      first.tty.write("check\r");
+      await first.visible("unit=probe-2 input=check");
+      first.tty.write("\x07");
+      await first.visible("Q Detach");
+      await first.detach();
+    } finally { first.dispose(); }
+
+    await command("stop");
+    expect(names(JSON.parse(await command("start", "--detach")))).toEqual(["probe", "probe-2"]);
+    const reopened = attachDashboard();
+    try {
+      await reopened.click("Parser · probe-2");
+      await reopened.visible("› Parser · probe-2");
+      reopened.tty.write("L");
+      await reopened.visible("Label for probe-2");
+      for (let value = "Parser"; value; value = value.slice(0, -1)) {
+        await reopened.visible("› " + value + "▌");
+        reopened.tty.write("\x7f");
+      }
+      await reopened.visible("› ▌");
+      reopened.tty.write("\r");
+      await reopened.visible("› probe-2");
+      expect(reopened.lines().join("\n")).not.toContain("Parser");
+      await reopened.detach();
+    } finally { reopened.dispose(); }
+  }, 15000);
+
+  test("labels stay local to their saved seats and cannot impersonate a teammate", async () => {
+    stubInteractiveClients();
+    const team = JSON.parse(await command("start", "agy", "agy", "--detach"));
+    const room = { ...listWorkspaces(root)[0], units: team.units };
+    const [one, two] = sessions(room.dir).sort((a, b) => a.id.localeCompare(b.id));
+    const original = savedTeam(room);
+    await labelSeat(room, two, " Parser ");
+    for (const label of ["parser", "AGY-2", "all", "bad\x1b[2J"]) {
+      await expect(labelSeat(room, one, label)).rejects.toThrow();
+    }
+    await expect(labelSeat(room, { ...two, socket: "/tmp/previous" }, "Wrong")).rejects.toThrow("changed");
+    expect(savedTeam(room)).toEqual([original[0], { ...original[1], label: "Parser" }]);
+    await command("add", "agy", "--detach");
+    expect(savedTeam(room)[1]).toEqual({ ...original[1], label: "Parser" });
+    expect(await command("team")).not.toContain("Parser");
+    await command("start", "--room", "other", "agy", "agy", "--detach");
+    const other = listWorkspaces(root).find(r => r.name === "other")!;
+    expect(savedTeam(other).every(seat => seat.label === undefined)).toBeTrue();
+  }, 10000);
+
+  test("switching and resizing preserve the active terminal, and dashboard + appends a saved client", async () => {
+    stubInteractiveClients();
+    const status = JSON.parse(await command("start", "probe", "probe", "--detach"));
+    expect(status.room).toBe("main");
+    expect(await initialSize()).toBe("36 120");
+    expect(status.units.map((unit: any) => unit.id)).toEqual(["probe", "probe-2"]);
+    const room = listWorkspaces(root)[0];
+    const records = sessions(room.dir);
+    expect(records).toHaveLength(2);
+    expect(new Set(records.map(s => s.socket)).size).toBe(2);
+
+    let output = "";
+    const view = Bun.spawn([process.execPath, cli, "attach"], {
+      cwd: dir, env,
+      terminal: { cols: 96, rows: 32, data(_, bytes) { output += Buffer.from(bytes).toString(); } },
+    });
+    const tty = view.terminal!;
+    async function key(characters: string, marker: string) {
+      output = "";
+      tty.write(characters);
+      await waitFor(() => Bun.stripANSI(output).includes(marker), marker);
+    }
+    try {
+      await waitFor(() => output.includes("AgentBridge"), "dashboard");
+      await key("\r", "ready-probe");
+      expect(output).toContain("/ main");
+      expect(output).toContain("probe-2");
+      expect(output).toContain("38;2;255;212;103");
+      await key("alpha\r", "unit=probe input=alpha size=32 80");
+      tty.resize(88, 25);
+      await Bun.sleep(200);
+      await key("beta\r", "unit=probe input=beta size=25 74");
+      await key("\x13", "ready-probe-2");
+      expect(output).not.toContain("alpha");
+      expect(output).not.toContain("AgentBridge");
+      await key("gamma\r", "unit=probe-2 input=gamma");
+      await key("\x01", "unit=probe input=beta");
+      await key("\x1b[<0;5;8M\x1b[<0;5;8m", "unit=probe-2 input=gamma");
+      await key("\x1b[18~", "ready-probe-2");
+      await key("raw\r", "unit=probe-2 input=raw size=25 88");
+      await key("\x1b[18~", "unit=probe-2 input=raw");
+      await key("\x07", "AgentBridge");
+      expect(output).toContain("› probe-2");
+      await key("?", "Ctrl+G");
+      expect(output).toContain("Ctrl+S");
+      expect(output).toContain("Ctrl+A");
+      await key("\x1b", "AgentBridge");
+      await key("\x07", "unit=probe-2 input=gamma");
+      await key("delta\r", "unit=probe-2 input=bell-delta");
+      await key("\x07", "AgentBridge");
+      await key("+", "Agent command");
+      await key("probe", "Agent command › probe");
+      await key("\r", "probe-3");
+      tty.write("Q");
+      expect(await view.exited).toBe(0);
+    } finally {
+      if (view.exitCode === null) view.kill();
+      tty.close();
+    }
+
+    const expected = ["probe", "probe-2", "probe-3"];
+    expect(sessions(room.dir)).toHaveLength(3);
+    expect(names(JSON.parse(await command("start", "--detach")))).toEqual(expected);
+    expect(await command("stop")).toContain("Stopped 3");
+    expect(sessions(room.dir)).toHaveLength(0);
+    expect(names(JSON.parse(await command("start", "--detach")))).toEqual(expected);
+  }, 20000);
+
+  test("a named room remembers minimum client counts, restores missing peers and keeps explicit additions", async () => {
+    stubInteractiveClients();
+    env.AGENTBRIDGE_SAFE = "0";
+    const lineup = ["claude", "codex", "agy", "agy"];
+    const expected = ["claude", "codex", "agy", "agy-2"];
+    const start = async (...clients: string[]) => JSON.parse(await command("start", "--room", "potato", ...clients, "--detach"));
+    const first = await start("claude", "codex", "agy");
+    expect(first.room).toBe("potato");
+    expect(names(first)).toEqual(["claude", "codex", "agy"]);
+    await waitFor(() => existsSync(join(dir, "claude.starts")), "first client");
+    expect(nativeArgs("claude")).toContain("--dangerously-skip-permissions");
+    const room = listWorkspaces(root)[0];
+    const pids = () => sessions(room.dir).map(s => s.pid).sort();
+    const initial = pids();
+    const retries = await Promise.all([start(...lineup), start(...lineup)]);
+    for (const result of retries) expect(names(result)).toEqual(expected);
+    const original = pids();
+    expect(original).toHaveLength(4);
+    expect(original.filter(pid => initial.includes(pid))).toEqual(initial);
+    await command("team", "--room", "potato", "goal", "Prepare a handoff");
+    await expect(start("--goal", "Change an active goal")).rejects.toThrow("This room is active");
+    writeFileSync(join(first.cwd, "progress.txt"), "Checked");
+    expect(names(await start())).toEqual(expected);
+    expect(names(await start(...lineup))).toEqual(expected);
+    expect(names(await start("agy"))).toEqual(expected);
+    expect(pids()).toEqual(original);
+
+    const missing = sessions(room.dir).find(record => record.id === "agy-2")!;
+    await stopSessions(room.dir, [missing]);
+    expect(names(await start(...lineup))).toEqual(expected);
+    expect(pids().filter(pid => original.includes(pid))).toEqual(original.filter(pid => pid !== missing.pid));
+    const added = JSON.parse(await command("add", "--room", "potato", "agy"));
+    const extended = [...expected, "agy-3"];
+    expect(names(added)).toEqual(extended);
+    expect(names(await start(...lineup))).toEqual(extended);
+    expect(await command("stop", "--room", "potato")).toContain("Stopped 5");
+    expect(pids()).toHaveLength(0);
+
+    delete env.AGENTBRIDGE_SAFE;
+    rmSync(join(dir, "claude.starts"));
+    // The stub never saved this room's Claude chat. An unrelated recent one is not a match.
+    transcript(".claude", "projects", encodeClaudeProjectDir(first.cwd), crypto.randomUUID() + ".jsonl");
+    const reopened = await start();
+    expect(names(reopened)).toEqual(extended);
+    expect(reopened.cwd).toBe(first.cwd);
+    expect(reopened.goal).toBe("Prepare a handoff");
+    expect(reopened.driver).toBeNull();
+    expect(readFileSync(join(reopened.cwd, "progress.txt"), "utf8")).toBe("Checked");
+    await waitFor(() => existsSync(join(dir, "claude.starts")), "reopened client");
+    expect(nativeArgs("claude")).not.toContain("--dangerously-skip-permissions");
+    expect(nativeArgs("claude")).not.toContain("--resume");
+    expect(nativeArgs("claude")).not.toContain("--continue");
+    expect(nativeArgs("claude")).not.toContain("--last");
+    await command("stop", "--room", "potato");
+    expect(names(await start(...lineup, "agy"))).toEqual(extended);
+  }, 20000);
+
+  test("--save seeds new rooms while existing rooms retain independent lineups", async () => {
+    stubInteractiveClients();
+    async function launchAndStop(room: string, ...clients: string[]) {
+      const status = JSON.parse(await command("start", "--room", room, ...clients, "--detach"));
+      await command("stop", "--room", room);
+      return names(status);
+    }
+    expect(await launchAndStop("seed", "agy", "agy", "--save")).toEqual(["agy", "agy-2"]);
+    expect(await launchAndStop("inherited")).toEqual(["agy", "agy-2"]);
+    expect(await launchAndStop("custom", "probe")).toEqual(["probe"]);
+    expect(await launchAndStop("replacement", "claude", "--save")).toEqual(["claude"]);
+    expect(await launchAndStop("new")).toEqual(["claude"]);
+    expect(await launchAndStop("custom")).toEqual(["probe"]);
+    expect(await launchAndStop("inherited")).toEqual(["agy", "agy-2"]);
+  }, 20000);
+
+  test("a reused PID after a restart cannot keep a vanished terminal in the room", async () => {
+    await command("start", "probe", "--detach");
+    const room = listWorkspaces(root)[0];
+    await command("stop");
+    const store = new TeamStore(room.dir);
+    try {
+      const stale = store.join("probe");
+      writeFileSync(join(room.dir, "terminals", stale.session + ".json"), JSON.stringify({
+        id: "probe", pid: process.pid, socket: "/tmp/abg-" + crypto.randomUUID().replaceAll("-", "") + "/pty", mode: "terminal",
+      }));
+      const result = JSON.parse(await command("start", "--detach"));
+      expect(names(result)).toEqual(["probe"]);
+      expect(sessions(room.dir)).toHaveLength(1);
+      expect(sessions(room.dir)[0].pid).not.toBe(process.pid);
+      expect(sessions(room.dir)[0].recovery).toBe("fresh");
+    } finally { store.close(); }
+  });
+
+  for (const saved of [true, false]) {
+    test("after Ctrl+C, Claude " + (saved ? "resumes its exact chat" : "waits for first use without a transcript")
+      + " while its peer stays live", async () => {
+      stubInteractiveClients("trap 'exit 130' INT");
+      const { cwd } = JSON.parse(await command("start", "claude", "probe", "--detach"));
+      const room = listWorkspaces(root)[0];
+      const peer = sessions(room.dir).find(session => session.id === "probe")!;
+      const { click, visible, tty, detach, dispose } = attachDashboard();
+      const started = join(dir, "claude.starts");
+      let id: string;
+      try {
+        await click("Enter Open");
+        await visible("ready-claude");
+        const args = nativeArgs("claude");
+        expect(args).toContain("--session-id");
+        id = args[args.indexOf("--session-id") + 1];
+        if (saved) transcript(".claude", "projects", encodeClaudeProjectDir(cwd), id + ".jsonl");
+        tty.write("\x03");
+        await visible("Q Detach");
+        await detach();
+      } finally { dispose(); }
+      expect(sessions(room.dir)).toEqual([peer]);
+      rmSync(started);
+      await command("start", "--detach");
+      const current = sessions(room.dir);
+      expect(current).toContainEqual(peer);
+      const claude = current.find(session => session.id === "claude")!;
+      expect(claude.recovery).toBe(saved ? "resume" : "fresh");
+      if (saved) {
+        await waitFor(() => existsSync(started), "Claude resume");
+        expect(nativeArgs("claude").slice(-2)).toEqual(["--resume", id]);
+      } else {
+        expect(existsSync(started)).toBeFalse();
+        const socket = attach(claude, () => {}, () => {}, 90, 25);
+        try {
+          await waitFor(() => existsSync(started), "Claude first use");
+          const args = nativeArgs("claude");
+          expect(args.at(-2)).toBe("--session-id");
+          expect(args).not.toContain(id);
+          expect(args).not.toContain("--resume");
+        } finally { socket.destroy(); }
+      }
+    }, 15000);
+  }
+
+  test("the foreground Claude exit hook saves the final branch and ignores child and intermediate exits", async () => {
+    const final = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    // The client is deferred so the terminal record predates its native PID.
+    stubInteractiveClients(`
+if [[ " $* " != *" --resume "* ]]; then
+  hook=$("${process.execPath}" -e '
+    const args = process.argv;
+    const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+    const end = settings.hooks.SessionEnd[0];
+    if (!new RegExp(end.matcher).test("other")) process.exit(1);
+    console.log(end.hooks[0].command);
+  ' -- "$@") || exit 1
+  on_exit() {
+    /bin/sh -c "$hook" <<< '{"hook_event_name":"SessionEnd","reason":"other","session_id":"${final}"}'
+    /bin/sh -c "$hook" <<< '{"hook_event_name":"SessionEnd","reason":"resume","session_id":"${other}"}'
+    /bin/sh -c "$hook" <<< '{"hook_event_name":"SessionEnd","reason":"other","agent_id":"child","session_id":"${other}"}'
+    ( /bin/sh -c "$hook" <<< '{"hook_event_name":"SessionEnd","reason":"other","session_id":"${other}"}'; exit )
+    exit
+  }
+  trap on_exit TERM
+fi`);
+    const { cwd } = JSON.parse(await command("start", "probe", "claude", "--detach"));
+    const room = listWorkspaces(root)[0];
+    const claude = sessions(room.dir).find(s => s.id === "claude")!;
+    const viewer = attach(claude, () => {}, () => {}, 90, 25);
+    const started = join(dir, "claude.starts");
+    try {
+      await waitFor(() => existsSync(started), "initial Claude launch");
+      for (const id of [final, other]) transcript(".claude", "projects", encodeClaudeProjectDir(cwd), id + ".jsonl");
+      await command("stop");
+      rmSync(started);
+      await command("start", "--detach");
+      await waitFor(() => existsSync(started), "resume from exit hook");
+      expect(nativeArgs("claude").slice(-2)).toEqual(["--resume", final]);
+    } finally { viewer.destroy(); }
+  }, 15000);
+
+  test("an explicit Claude session change supersedes the initial chat", async () => {
+    const next = crypto.randomUUID();
+    stubInteractiveClients(`"${process.execPath}" "$HOME/switch.mjs" "$@" || exit 1`);
+    writeFileSync(join(dir, "switch.mjs"), `
+const args = process.argv.slice(2);
+if (args.includes("--resume")) process.exit();
+const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+const hook = settings.hooks.SessionStart[0];
+if (!new RegExp(hook.matcher).test("clear")) throw Error("No clear hook");
+const input = JSON.stringify({source:"clear",session_id:"${next}"});
+const result = Bun.spawnSync(["/bin/sh", "-c", hook.hooks[0].command], { stdin: Buffer.from(input) });
+if (result.exitCode || result.stdout.length) throw Error("Unexpected hook result");
+`);
+    const status = JSON.parse(await command("start", "claude", "--detach"));
+    await waitFor(() => existsSync(join(dir, "claude.starts")), "session change");
+    const args = nativeArgs("claude");
+    for (const id of [args[args.indexOf("--session-id") + 1], next]) {
+      transcript(".claude", "projects", encodeClaudeProjectDir(status.cwd), id + ".jsonl");
+    }
+    await command("stop");
+    rmSync(join(dir, "claude.starts"));
+    await command("start", "--detach");
+    await waitFor(() => existsSync(join(dir, "claude.starts")), "Claude restart");
+    expect(nativeArgs("claude").slice(-2)).toEqual(["--resume", next]);
+  }, 10000);
+
+  test("repeated interactive clients resume their own exact conversations without replaying the goal", async () => {
+    const ids: Record<string, string> = {};
+    for (const unit of ["codex", "codex-2", "agy", "agy-2"]) {
+      const id = ids[unit] = crypto.randomUUID();
+      if (unit.startsWith("codex")) transcript(".codex", "sessions", `rollout-${id}.jsonl`);
+      else transcript(".gemini", "antigravity-cli", "conversations", id + ".pb");
+    }
+
+    // Exercise the supplied MCP config and title command from the native client's own environment.
+    stubInteractiveClients(`"${process.execPath}" "$HOME/capture.mjs" "$@" || exit 1`);
+    writeFileSync(join(dir, "capture.mjs"), `
+import { Client } from "${import.meta.resolve("@modelcontextprotocol/sdk/client/index.js")}";
+import { StdioClientTransport } from "${import.meta.resolve("@modelcontextprotocol/sdk/client/stdio.js")}";
+const unit = process.env.AGENTBRIDGE_UNIT;
+const id = ${JSON.stringify(ids)}[unit];
+const args = process.argv.slice(2);
+if (!id || args.includes("resume") || args.includes("--conversation")) process.exit();
+if (unit.startsWith("codex")) {
+  const config = key => {
+    const prefix = "mcp_servers.agentbridge_team." + key + "=";
+    return JSON.parse(args.find(a => a.startsWith(prefix)).slice(prefix.length));
+  };
+  const env = Object.fromEntries([...config("env_vars"), "HOME", "PATH"].map(k => [k, process.env[k]]));
+  const client = new Client({ name: "codex", version: "test" });
+  await client.connect(new StdioClientTransport({ command: config("command"), args: config("args"), env }));
+  const result = await client.callTool({ name: "team_status", arguments: {},
+    _meta: { sessionId: id, threadId: crypto.randomUUID() } });
+  await client.close();
+  if (result.isError) throw Error("team_status failed");
+} else {
+  const { title } = JSON.parse(args[args.indexOf("--settings") + 1]);
+  const input = JSON.stringify({ conversation_id: id, cwd: process.cwd() });
+  const result = Bun.spawnSync(["/bin/sh", "-c", title.command], { stdin: Buffer.from(input) });
+  if (result.exitCode) throw Error(result.stderr.toString());
+}
+`);
+    const initial = JSON.parse(await command("start", "claude", "claude", "codex", "codex", "agy", "agy",
+      "--goal", "Audit navigation", "--detach"));
+    const units = names(initial);
+    expect(units).toHaveLength(6);
+    const ready = () => units.every(id => existsSync(join(dir, id + ".starts")));
+    await waitFor(ready, "native client capture");
+    for (const unit of ["codex", "codex-2"]) expect(nativeArgs(unit)).not.toContain("--no-daemon");
+    for (const unit of ["claude", "claude-2"]) {
+      const args = nativeArgs(unit);
+      expect(args).toContain("--session-id");
+      const id = ids[unit] = args[args.indexOf("--session-id") + 1];
+      expect(id).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+      transcript(".claude", "projects", encodeClaudeProjectDir(initial.cwd), id + ".jsonl");
+    }
+    expect(new Set(Object.values(ids)).size).toBe(6);
+    await command("add", "agy", "--detach");
+    await command("stop");
+    for (const unit of units) rmSync(join(dir, unit + ".starts"));
+    await command("start", "--detach");
+    await waitFor(ready, "all six saved conversations to reopen");
+    expect(existsSync(join(dir, "agy-3.starts"))).toBeFalse();
+    for (const unit of units) {
+      const args = nativeArgs(unit);
+      const flag = unit.startsWith("claude") ? "--resume" : unit.startsWith("codex") ? "resume" : "--conversation";
+      expect(args.slice(-2)).toEqual([flag, ids[unit]]);
+      if (flag === "resume") expect(args).not.toContain("--no-daemon");
+      expect(args).not.toContain("--last");
+      expect(args).not.toContain("--continue");
+      expect(args).not.toContain("-i");
+    }
+  }, 20000);
+
+  test("a goal designates the first requested client even when peers register first", async () => {
+    env.AGENTBRIDGE_SAFE = "0";
+    writeFileSync(join(dir, "bin", "agy"), `#!/bin/bash
+printf '%s\\n' "$@" > "$HOME/$AGENTBRIDGE_UNIT.args"
+while read -r line; do :; done
+`, { mode: 0o700 });
+    const status = JSON.parse(await command("start", "agy", "agy", "--goal", "Audit UI", "--safe", "--detach"));
+    expect(status.driver).toBe("agy");
+    const driverArgs = readFileSync(join(dir, "agy.args"), "utf8");
+    const peerArgs = readFileSync(join(dir, "agy-2.args"), "utf8");
+    expect(driverArgs).toContain("Drive it");
+    expect(peerArgs).toContain("Check your inbox");
+    expect(driverArgs + peerArgs).not.toContain("--dangerously-skip-permissions");
+    await command("add", "agy", "--detach");
+    const room = listWorkspaces(root)[0];
+    expect(existsSync(join(dir, "agy-3.args"))).toBe(false);
+    const added = sessions(room.dir).find(record => record.id === "agy-3")!;
+    const socket = attach(added, () => {}, () => {}, 90, 25);
+    try {
+      await waitFor(() => existsSync(join(dir, "agy-3.args")) && !!readFileSync(join(dir, "agy-3.args"), "utf8"), "new client");
+    } finally { socket.destroy(); }
+    expect(readFileSync(join(dir, "agy-3.args"), "utf8")).toContain("--dangerously-skip-permissions");
+  }, 10000);
+
+  test("unopened interactive peers launch once on assignment, never on a message or resize", async () => {
+    stubInteractiveClients();
+    env.AGENTBRIDGE_SAFE = "0";
+    const peers = ["claude", "codex", "agy-2"];
+    const status = JSON.parse(await command("start", "agy", "claude", "codex", "agy", "--detach"));
+    expect(status.units.map((unit: { id: string }) => unit.id)).toEqual(["agy", ...peers]);
+    await waitFor(() => existsSync(join(dir, "agy.starts")), "first client to launch");
+    expect(nativeArgs("agy")).toEqual(["--dangerously-skip-permissions", "--no-server", "--settings", expect.any(String)]);
+    const room = listWorkspaces(root)[0];
+    const store = new TeamStore(room.dir);
+    const driver = store.join("driver");
+    try {
+      store.claim(driver.session, "private-goal");
+      for (const id of peers) {
+        const peer = sessions(room.dir).find(session => session.id === id)!;
+        expect(peer.mode).toBe("terminal");
+        resize(peer, 81, 24);
+        store.send(driver.session, id, "private-message");
+      }
+      await Bun.sleep(650); // Allow a full deferred-launch poll.
+      for (const id of peers) {
+        expect(existsSync(join(dir, id + ".starts"))).toBe(false);
+        store.assign(driver.session, id, "worker", [id + ".ts"], "private-task-" + id);
+      }
+      await waitFor(() => peers.every(id => existsSync(join(dir, id + ".starts"))), "assigned peers to launch");
+      for (const id of peers) {
+        const args = nativeArgs(id);
+        const prompt = args.at(-1)!;
+        expect(prompt).toContain(id === "agy-2" ? "abg team inbox" : "team_inbox");
+        expect(prompt).toContain("Reviews are read-only");
+        if (id === "agy-2") expect(args).toEqual(["--dangerously-skip-permissions", "--no-server", "--settings", expect.any(String), "-i", prompt]);
+        expect(args.join(" ")).not.toContain("private-");
+        expect(args).toContain(id === "codex" ? "--yolo" : "--dangerously-skip-permissions");
+        store.assign(driver.session, id, "reviewer", [], "private-reassignment");
+      }
+      await Bun.sleep(650);
+      for (const id of peers) {
+        expect(readFileSync(join(dir, id + ".starts"), "utf8")).toMatch(/^\d+\n$/);
+        expect(existsSync(join(dir, id + ".input"))).toBe(false);
+      }
+    } finally {
+      store.leave(driver.session);
+      store.close();
+    }
+  }, 15000);
+
+  test("opening an unassigned client gives a plain shell and stopping its unopened peer never launches it", async () => {
+    stubInteractiveClients();
+    await command("start", "probe", "agy", "agy", "--detach");
+    const room = listWorkspaces(root)[0];
+    const records = sessions(room.dir);
+    const unopened = records.find(session => session.id === "agy-2")!;
+    let output = "";
+    const socket = attach(records.find(session => session.id === "agy")!, bytes => { output += bytes; }, () => {}, 90, 25);
+    try {
+      await waitFor(() => output.includes("ready-agy"), "opened shell");
+      expect(nativeArgs("agy")).toEqual(["--no-server", "--settings", expect.any(String)]);
+      socket.write("operator input\r");
+      await waitFor(() => existsSync(join(dir, "agy.input")) && !!readFileSync(join(dir, "agy.input"), "utf8"), "interactive input");
+      expect(readFileSync(join(dir, "agy.input"), "utf8").trim()).toBe("operator input");
+      expect(await stopSessions(room.dir, [unopened])).toBe(1);
+      expect(sessions(room.dir).map(session => session.id).sort()).toEqual(["agy", "probe"]);
+      expect(existsSync(join(dir, "agy-2.starts"))).toBe(false);
+    } finally { socket.destroy(); }
+  }, 10000);
+
+  test("a failed add rolls back new terminals and preserves the room lineup", async () => {
+    stubInteractiveClients();
+    await command("start", "probe", "--detach");
+    const room = listWorkspaces(root)[0];
+    const original = sessions(room.dir);
+    expect(original).toHaveLength(1);
+
+    await expect(command("add", "probe", "false", "--detach")).rejects.toThrow(/false exited .*startup/);
+    const addedPid = Number(readFileSync(join(dir, "probe-2.pid"), "utf8"));
+    expect(addedPid).toBeGreaterThan(1);
+    await waitFor(() => !isProcessAlive(addedPid), "rolled-back client to exit");
+    expect(sessions(room.dir)).toEqual(original);
+    expect(JSON.parse(await command("attach")).units.map((unit: { id: string }) => unit.id)).toEqual(["probe"]);
+    await command("stop");
+    await command("team", "goal", "Original goal");
+    await expect(command("start", "false", "--goal", "New goal", "--detach")).rejects.toThrow(/false exited .*startup/);
+    const restarted = JSON.parse(await command("start", "--detach"));
+    expect(restarted.goal).toBe("Original goal");
+    expect(names(restarted)).toEqual(["probe"]);
+  }, 15000);
+
+  test("stopping an active background turn also stops descendants holding its stdout open", async () => {
+    const pidFile = join(dir, "child.pid");
+    writeFileSync(join(dir, "bin", "claude"), `#!/bin/bash
+trap 'wait; exit' TERM
+sleep 15 &
+echo $! > "$HOME/child.pid"
+wait
+`, { mode: 0o700 });
+    await command("start", "probe", "claude", "--background", "--detach");
+    const room = listWorkspaces(root)[0];
+    const store = new TeamStore(room.dir);
+    const sender = store.join("reviewer");
+    try {
+      store.send(sender.session, "claude", "Start a turn");
+      await waitFor(() => existsSync(pidFile) && !!readFileSync(pidFile, "utf8").trim(), "background descendant");
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      expect(isProcessAlive(pid)).toBe(true);
+      expect(await command("stop")).toContain("Stopped 2");
+      await waitFor(() => !isProcessAlive(pid), "background descendant to exit");
+      expect(sessions(room.dir)).toHaveLength(0);
+    } finally {
+      store.leave(sender.session);
+      store.close();
+    }
+  }, 15000);
+
+  test("background agy saves the init event before an interrupted large response", async () => {
+    const id = crypto.randomUUID();
+    transcript(".gemini", "antigravity-cli", "conversations", id + ".pb");
+    writeFileSync(join(dir, "bin", "agy"), `#!/bin/bash
+printf '%s\\0' "$@" > "$HOME/agy.args"
+abg team inbox > "$HOME/last"
+printf '{"event":"init",'
+sleep 0.1
+echo '"conversation_id":"${id}"}'
+printf '{"event":"step_update","text_delta":"%100000s"}\\n' a
+touch "$HOME/streaming"
+sleep 30
+`, { mode: 0o700 });
+    await command("start", "probe", "agy", "--background", "--detach");
+    const room = listWorkspaces(root)[0];
+    const store = new TeamStore(room.dir);
+    const sender = store.join("sender");
+    try {
+      store.send(sender.session, "agy", "First task");
+      await waitFor(() => existsSync(join(dir, "streaming")), "first agy event");
+      expect(nativeArgs("agy")).toContain("stream-json");
+      await command("stop");
+      rmSync(join(dir, "agy.args"));
+      await command("start", "--detach");
+      expect(sessions(room.dir).find(s => s.id === "agy")?.recovery).toBe("resume");
+      expect(existsSync(join(dir, "agy.args"))).toBeFalse();
+      store.send(sender.session, "agy", "Next task");
+      await waitFor(() => existsSync(join(dir, "agy.args")) && nativeArgs("agy").includes(id), "agy resume");
+      expect(nativeArgs("agy").slice(-2)).toEqual(["--conversation", id]);
+    } finally {
+      store.leave(sender.session);
+      store.close();
+    }
+  }, 15000);
+
+  test("only a fresh message starts a background turn and resume uses its own exact thread", async () => {
+    const thread = crypto.randomUUID();
+    transcript(".codex", "sessions", `rollout-${thread}.jsonl`);
+    writeFileSync(join(dir, "bin", "codex"), `#!/bin/bash
+echo "$@" >> "$HOME/turns"
+abg team inbox > "$HOME/last"
+echo '{"type":"thread.started","thread_id":"${thread}"}'
+`, { mode: 0o700 });
+    const status = JSON.parse(await command("start", "probe", "codex", "--background", "--detach"));
+    expect(status.units[1].client).toBe("codex");
+    const room = listWorkspaces(root)[0];
+    const store = new TeamStore(room.dir);
+    const sender = store.join("reviewer");
+    const last = () => {
+      try { return readFileSync(join(dir, "last"), "utf8"); } catch { return ""; }
+    };
+    try {
+      store.send(sender.session, "codex", "one-private-message");
+      await waitFor(() => last().includes("one-private-message"), "first turn");
+      await Bun.sleep(900);
+      store.send(sender.session, "codex", "second-private-message");
+      await waitFor(() => last().includes("second-private-message"), "resume turn");
+      const turns = readFileSync(join(dir, "turns"), "utf8");
+      expect(turns.match(/exec /g)).toHaveLength(2);
+      expect(turns).toContain("exec resume " + thread);
+      expect(turns).not.toContain("--last");
+      expect(turns).not.toContain("private-message");
+      await command("stop");
+      await command("start", "--detach");
+      store.send(sender.session, "codex", "after-restart");
+      await waitFor(() => last().includes("after-restart"), "background restart");
+      expect(readFileSync(join(dir, "turns"), "utf8").slice(turns.length)).toContain("exec resume " + thread);
+    } finally {
+      store.leave(sender.session);
+      store.close();
+    }
+  }, 15000);
+});

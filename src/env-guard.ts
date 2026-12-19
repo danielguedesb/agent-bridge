@@ -1,4 +1,4 @@
-import { derivePairId } from "./pair-registry";
+import { derivePairId, readRegistry } from "./pair-registry";
 
 export type EnvGuardMode = "off" | "warn" | "fix" | "strict";
 
@@ -39,7 +39,7 @@ export function inspectAgentBridgeEnv(opts: {
 }): EnvGuardInspection {
   const env = opts.env ?? process.env;
   const actualPairId = nonEmpty(env.AGENTBRIDGE_PAIR_ID);
-  const pairName = nonEmpty(env.AGENTBRIDGE_PAIR_NAME) ?? "main";
+  let pairName = nonEmpty(env.AGENTBRIDGE_PAIR_NAME) ?? "main";
   const stateDir = nonEmpty(env.AGENTBRIDGE_STATE_DIR);
   const baseDir = nonEmpty(env.AGENTBRIDGE_BASE_DIR);
   const manualOptIn = env.AGENTBRIDGE_MANUAL === "1";
@@ -48,7 +48,19 @@ export function inspectAgentBridgeEnv(opts: {
     !!nonEmpty(env.AGENTBRIDGE_CONTROL_PORT) ||
     !!nonEmpty(env.CODEX_WS_PORT) ||
     !!nonEmpty(env.CODEX_PROXY_PORT);
-  const expectedPairId = actualPairId ? derivePairId(opts.cwd, pairName) : null;
+  let expectedPairId = actualPairId ? derivePairId(opts.cwd, pairName) : null;
+  if (baseDir && actualPairId) {
+    try {
+      // A child can inherit the previous name from a process that stayed
+      // running through a rename. Check its stable ID against this project.
+      const current = readRegistry(baseDir).pairs.find(p => p.pairId === actualPairId);
+      if (current?.scopedId && current.name) {
+        pairName = current.name;
+        const key = derivePairId(opts.cwd, pairName);
+        expectedPairId = key.toLowerCase() === current.scopedId.toLowerCase() ? actualPairId : key;
+      }
+    } catch { /* The regular pair resolver reports unreadable registries. */ }
+  }
   const reasons: string[] = [];
 
   if (!actualPairId && manualRuntimeEnv && !manualOptIn) {
@@ -88,6 +100,11 @@ export function guardAgentBridgeEnv(opts: {
   const effectiveMode = mode === "strict" && opts.allowStrict === false ? "fix" : mode;
   const inspection = inspectAgentBridgeEnv({ cwd: opts.cwd, env });
 
+  if (inspection.ok && effectiveMode === "fix" && inspection.actualPairId && inspection.pairName &&
+      env.AGENTBRIDGE_PAIR_NAME && env.AGENTBRIDGE_PAIR_NAME !== inspection.pairName) {
+    env.AGENTBRIDGE_PAIR_NAME = inspection.pairName;
+    return { ...inspection, action: "fixed" };
+  }
   if (effectiveMode === "off" || inspection.ok) {
     return { ...inspection, action: "none" };
   }

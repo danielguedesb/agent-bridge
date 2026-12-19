@@ -111,7 +111,7 @@ export async function authIssue(opts: AuthLoginOptions): Promise<AuthIssueResult
  */
 export async function installToken(opts: { token: string; dbPath?: string }): Promise<{ tokenFile: string }> {
   const token = opts.token.trim();
-  if (token === "") throw new Error("令牌为空：abg auth login --token <PSK> 需要 broker 签发的非空令牌");
+  if (token === "") throw new Error("Token cannot be empty. Pass a broker-issued token to abg auth login --token <PSK>.");
   const dbPath = resolveDbPath(opts.dbPath);
   const dir = lockCollabDir(dbPath);
   const tokenFile = join(dir, "auth-token");
@@ -120,8 +120,8 @@ export async function installToken(opts: { token: string; dbPath?: string }): Pr
 }
 
 const LOGIN_USAGE =
-  "用法：abg auth login --token <PSK>（边机安装 broker 签发的令牌）｜abg auth login --id <email|github> --name <displayName>（本机自签）";
-const ISSUE_USAGE = "用法：abg auth issue --id <email|github> --name <displayName>（在 broker 机上签发，把令牌带外发给对方）";
+  "Usage: abg auth login --token <PSK> (install a broker-issued token) | abg auth login --id <email|github> --name <displayName> (issue locally)";
+const ISSUE_USAGE = "Usage: abg auth issue --id <email|github> --name <displayName> (run on the broker, then share privately)";
 
 /** Parse `--id`/`--name`/`--token` (space- or `=`-separated). Empty values become "". */
 function parseAuthArgs(argv: string[]): { id?: string; name?: string; token?: string } {
@@ -147,42 +147,40 @@ export async function runAuthLoginCli(argv: string[]): Promise<void> {
   // --token mode: install the broker-issued token (an empty value is caught by installToken).
   if (token !== undefined) {
     const { tokenFile } = await installToken({ token });
-    console.log(`已安装协作令牌（broker 签发）：${tokenFile}`);
-    console.log("现在可以：abg join <roomId>");
+    console.log(`Installed broker-issued token in ${tokenFile}`);
+    console.log("Run abg join <roomId> to join a room.");
     return;
   }
 
   if (!id || !name) {
-    console.error("缺少必填参数：要么 --token <PSK>，要么 --id <…> --name <…>。");
+    console.error("Provide either --token <PSK> or both --id and --name.");
     console.error(LOGIN_USAGE);
     process.exit(1);
     return;
   }
 
   const result = await authLogin({ id, name });
-  console.log(
-    `已为 ${result.identity.id}（${result.identity.displayName}）签发令牌：${result.token}`,
-  );
-  console.log(`令牌文件：${result.tokenFile}`);
+  console.log(`Issued token for ${result.identity.id} (${result.identity.displayName}) — ${result.token}`);
+  console.log(`Saved token in ${result.tokenFile}`);
 }
 
 /** Run `abg auth issue`: sign a token on the broker for an invitee to install out-of-band. */
 export async function runAuthIssueCli(argv: string[]): Promise<void> {
   const { id, name } = parseAuthArgs(argv);
   if (!id || !name) {
-    console.error("缺少必填参数 --id 或 --name。");
+    console.error("Both --id and --name are required.");
     console.error(ISSUE_USAGE);
     process.exit(1);
     return;
   }
   const result = await authIssue({ id, name });
-  console.log(`已在本机（broker）store 为 ${result.identity.id}（${result.identity.displayName}）签发令牌。`);
-  console.log("把下面这行通过安全渠道带外发给对方，让它在自己机器上运行：");
+  console.log(`Issued broker token for ${result.identity.id} (${result.identity.displayName}).`);
+  console.log("Send the next command privately to the recipient to run on their machine.");
   console.log(`  abg auth login --token ${result.token}`);
-  console.log("（注：对同一 --id 重复 issue 会另签新 token、旧 token 不会自动失效；要作废旧 token 用 abg auth revoke --id <id>。）");
+  console.log("Earlier tokens remain valid. To revoke all tokens for this identity, run abg auth revoke --id <id>.");
 }
 
-const REVOKE_USAGE = "用法：abg auth revoke --id <email|github>（在 broker 机上吊销该身份的所有 token）";
+const REVOKE_USAGE = "Usage: abg auth revoke --id <email|github> (revoke all tokens on the broker)";
 
 /**
  * Revoke ALL tokens bound to an identity (`abg auth revoke`, §11.3) — run on the broker machine where
@@ -204,14 +202,14 @@ export async function authRevoke(opts: { id: string; dbPath?: string }): Promise
 export async function runAuthRevokeCli(argv: string[]): Promise<void> {
   const { id } = parseAuthArgs(argv);
   if (!id) {
-    console.error("缺少必填参数 --id。");
+    console.error("The --id argument is required.");
     console.error(REVOKE_USAGE);
     process.exit(1);
     return;
   }
   const { revoked } = await authRevoke({ id });
-  console.log(`已吊销 ${id} 的 ${revoked} 个令牌。该身份用旧 token 重连即被 broker 拒（4401）。`);
-  console.log(`注意：已在线的连接会保持到自然断开——要立刻踢出，请同时 abg room remove <roomId> ${id}（投递时强制成员制）。`);
+  console.log(`Revoked ${revoked} token(s) for ${id}. The broker rejects reconnects with revoked tokens (4401).`);
+  console.log(`Existing connections stay open. To revoke room access immediately, run abg room remove <roomId> ${id}.`);
 }
 
 /** Dispatch `abg auth <subcommand>`: `login` (install/self-sign) / `issue` (broker-side sign) / `revoke`. */
@@ -228,7 +226,7 @@ export async function runAuth(args: string[]): Promise<void> {
       await runAuthRevokeCli(args.slice(1));
       break;
     default:
-      console.error(`未知的 auth 子命令：${sub ?? "(空)"}`);
+      console.error(`Unknown auth subcommand “${sub ?? "(missing)"}”`);
       console.error(LOGIN_USAGE);
       console.error(ISSUE_USAGE);
       console.error(REVOKE_USAGE);

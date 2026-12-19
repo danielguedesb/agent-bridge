@@ -1,25 +1,36 @@
-# AgentBridge 文档：项目成长编年史 / docs
+# AgentBridge documentation
 
-本目录按**真实开发时间顺序**编排——每个序号是项目成长的一个阶段，从最初的双向桥，到今天的跨网多人多仓协作系统规格。顺着 `01 → 09` 读下来，就能看到 AgentBridge 是怎么一步步长起来的。
+Start with the [quick start](../README.md#quick-start), then choose the guide for your setup.
 
-> **编排规则**：序号 = 开发先后（01 最早、09 最新）。`01–07` 是对各阶段的**回顾性总结**（综合当时的 commit + 设计文档精华重写）；`08`（v2 架构愿景）、`09`（v3 协作系统规格）是仍在指引开发的**活规格**，保留完整原文 + 阶段定位导言。
->
-> **面向用户的叙述一律中文**；代码 / 路径 / 标识符保留原文。
+| Setup | Guide |
+| --- | --- |
+| Multiple native clients in one project | [Local rooms](LOCAL-ROOMS.md) covers the dashboard, shared checkouts, optional worktrees, assignments and team commands |
+| One Claude Code channel and one Codex thread | [Classic pair](CLASSIC-PAIR.md) covers installation, command flags, message delivery, configuration and quota recovery |
+| Collaboration across machines | Follow the [user manual](manual/manual-en.md#set-up-a-shared-room) and review [room security](11-security.md) |
+| Codex on a remote broker | [Codex remote rooms](CODEX-ROOMS.md) covers dynamic tools, upgrades and delivery limits |
 
-## 时间线
+## Development history
 
-| # | 阶段 | 时间 | 一句话 |
-|---|---|---|---|
-| [01](01-起步与v1协作核心.md) | 起步与 v1 协作核心 | 2026-03-21~25 | 双向桥诞生 + 降噪 / 控回合 / 定角色三条 v1 主线 |
-| [02](02-Phase3产品化.md) | Phase 3 产品化 | 2026-03-25~27 | 两进程架构 + CLI + 插件，从原型到可分发产品 |
-| [03](03-发布上线与Codex协议适配.md) | 发布上线 + Codex 协议适配 | 2026-03-29~31 | 上 npm + 逆向闭源 Codex 协议（含**发布 SOP 附录**） |
-| [04](04-可靠性修复与故障复盘.md) | 可靠性修复与故障复盘 | 2026-04-14~24 | 被真实故障磨出韧性，两次根因复盘 |
-| [05](05-单机多对与稳定性加固.md) | 单机多对 + 稳定性大加固 | 2026-05-20~06-10 | 一机多对并行 + 12 轮 review 工业级稳定 |
-| [06](06-协作协议v2.md) | 协作协议 v2 + 安全加固 | 2026-06-11 | turnPhase 状态契约 + steer/interrupt + 安全基线 |
-| [07](07-额度协调与策略v3.md) | 额度协调与策略 v3 | 2026-06-10~18 | Bridge×QuotaGuard，会自己管订阅额度 + 自动续接 |
-| [08](08-v2架构愿景.md) | v2 多 Agent 架构愿景 | 2026-03 写就 | 早期画下的终局蓝图（room / 纯路由器 / 三层身份），持续指引 |
-| [09](09-v3协作系统规格.md) | v3 跨网多人多仓协作系统规格 | 2026-06-25 | 最新主规格：多人多仓 + 配额池化 + Tailscale 跨网 |
-| [10](10-跨网部署与运维.md) | v3 跨网部署与运维 runbook | 2026-06-26 | 把规格落成可跑：Tailscale 直连 + ACL + 双层鉴权 + git 数据面 |
-| [11](11-安全模型与威胁.md) | v3 安全模型与威胁 | 2026-06-26 | 多 agent = 新信任边界：成员制授权 + 反提示词注入 + 运维纪律 |
+These notes summarize the original design discussions and incident reports. The dates describe the work at that time. Some proposals remain open, including [requests for additional adapters](https://github.com/raysonmeng/agent-bridge/issues/212).
 
-> `08` 虽写于 03 月，但作为「多 Agent 协作」这条线的蓝图，紧邻它最终落地的 `09` 放在末尾，便于看清「愿景 → 落地」的演进。各阶段原始的设计稿 / 复盘 / 测试计划已融入对应阶段总结，完整原文可在 git 历史查阅。
+| Stage | Date in 2026 | Focus |
+| --- | --- | --- |
+| [01. First collaboration](01-local-bridge.md) | March 21–25 | Filtering, turn coordination and roles |
+| [02. Packaging](02-runtime.md) | March 25–27 | CLI, foreground bridge and background daemon |
+| [03. Publishing and the Codex protocol](03-release.md) | March 29–31 | Approval requests and the release process |
+| [04. Connection failures](04-recovery.md) | April 14–24 | Resume, stale sessions and initialization |
+| [05. Independent pairs](05-pairs.md) | May 20–June 10 | Port allocation, liveness probes and recovery |
+| [06. Turn protocol](06-turns.md) | June 11 | Turn state, steering and interruption |
+| [07. Quota coordination](07-budget.md) | June 10–18 | Admission, checkpointing and resume |
+| [08. Multi-agent design](08-multi-agent-design.md) | March proposal | Identities, sessions, routing and adapters |
+| [09. Cross-machine collaboration](09-rooms.md) | June 25 | Broker, membership, delivery and shared state |
+| [10. Deployment](10-deployment.md) | June 26 | Private networks, credentials and operations |
+| [11. Room security](11-security.md) | June 26 | Trust boundaries and controls |
+
+## Maintenance and validation
+
+- [Troubleshooting](TROUBLESHOOTING.md)
+- [Why plugin bundles are committed](adr-bundle-in-git.md)
+- [Docker acceptance plan](test-plans/13-acceptance.md) and [recorded results](test-plans/13-acceptance-results.md)
+- [Three-machine verification](10-deployment.md#verify-three-machines)
+- [Recording the demo](demo/RECORDING.md)

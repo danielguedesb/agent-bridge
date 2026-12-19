@@ -78,8 +78,8 @@ describe("startRoomBridge — last-mile broker→session injection (§11.1)", ()
     const emitted: string[] = [];
     const handle = await startRoomBridge({ cwd: dir, emit: (t) => emitted.push(t), store, dbPath, brokerUrl: url });
     cleanup.push(() => handle.stop());
-    await waitFor(() => emitted.some((t) => t.includes("📋 房间白板")));
-    const wbLine = emitted.find((t) => t.includes("📋 房间白板"))!;
+    await waitFor(() => emitted.some((t) => t.includes("📋 Room whiteboard")));
+    const wbLine = emitted.find((t) => t.includes("📋 Room whiteboard"))!;
     expect(wbLine).toContain("auth/v1");
   });
 
@@ -137,12 +137,12 @@ describe("startRoomBridge — last-mile broker→session injection (§11.1)", ()
       repo: "app",
       branch: "main",
     });
-    expect(emitted[0]).toContain("外部不可信"); // standing security preamble injected first
+    expect(emitted[0]).toContain("untrusted external data"); // standing security preamble injected first
     bob.publish(ROOM, env);
     await waitFor(() => emitted.some((t) => t.includes("🏁")));
     const line = emitted.find((t) => t.includes("🏁"))!;
     expect(line).toContain("checkout flow shipped");
-    expect(line).toContain("📨[房间消息"); // wrapped as untrusted external input
+    expect(line).toContain("📨[Room message"); // wrapped as untrusted external input
 
     // Re-publish the SAME envelope (same idempotencyKey) → deduped, still one injection.
     bob.publish(ROOM, env);

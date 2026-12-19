@@ -19,6 +19,7 @@ let onServerMessage: (ws: any, raw: string | Buffer) => void = () => {};
 function startServer() {
   serverSockets = new Set();
   const srv = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(req, s) {
       if (s.upgrade(req)) return undefined;
@@ -72,8 +73,7 @@ describe("DaemonClient", () => {
 
   test("connect() rejects when server is not reachable", async () => {
     stopServer();
-    const badClient = new DaemonClient("ws://127.0.0.1:19999/ws");
-    await expect(badClient.connect()).rejects.toThrow();
+    await expect(client.connect()).rejects.toThrow();
   });
 
   test("emits disconnect when server closes the socket", async () => {

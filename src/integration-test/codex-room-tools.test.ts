@@ -121,7 +121,7 @@ describe("Codex room tools through a real local broker", () => {
     const delivered = events.find(e => e.envelope.messageId === message.messageId)!;
     expect(delivered.envelope.from.agentId).toBe(BOB);
     expect(delivered.text).toContain("remote peer reply");
-    expect(delivered.text).toContain("房间消息");
+    expect(delivered.text).toContain("Room message");
     bob.client.publish(ROOM, message);
     await bob.client.listMembers(ROOM);
     await Bun.sleep(50);

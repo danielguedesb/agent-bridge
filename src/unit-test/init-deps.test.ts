@@ -37,9 +37,9 @@ describe("init: formatDepChecks", () => {
     expect(lines.join("\n")).not.toContain("↳");
   });
 
-  test("closes with a '验证安装: <cli> doctor' line echoing the invocation name", () => {
-    expect(formatDepChecks([], "abg")).toContain("  验证安装: abg doctor");
-    expect(formatDepChecks([], "agentbridge")).toContain("  验证安装: agentbridge doctor");
+  test("closes with a 'Verify installation with <cli> doctor' line echoing the invocation name", () => {
+    expect(formatDepChecks([], "abg")).toContain("  Verify installation with abg doctor");
+    expect(formatDepChecks([], "agentbridge")).toContain("  Verify installation with agentbridge doctor");
   });
 });
 

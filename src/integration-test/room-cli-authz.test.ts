@@ -37,7 +37,7 @@ describe("room CLI membership is admin-only (no self-grant)", () => {
 
     // mallory tries to "create" the same (existing) room → must be denied.
     writeFileSync(tokenFile, malloryTok, { mode: 0o600 });
-    await expect(createRoom({ name: "Secret Checkout", cwd: dir!, dbPath })).rejects.toThrow(/不是成员/);
+    await expect(createRoom({ name: "Secret Checkout", cwd: dir!, dbPath })).rejects.toThrow(/is not a member/);
   });
 
   test("join by a non-member is rejected (membership granted only by abg room add)", async () => {
@@ -46,6 +46,6 @@ describe("room CLI membership is admin-only (no self-grant)", () => {
     const created = await createRoom({ name: "Secret Checkout", cwd: dir!, dbPath });
 
     writeFileSync(tokenFile, malloryTok, { mode: 0o600 });
-    await expect(joinRoom({ roomId: created.roomId, cwd: dir!, dbPath })).rejects.toThrow(/不是.*成员/);
+    await expect(joinRoom({ roomId: created.roomId, cwd: dir!, dbPath })).rejects.toThrow(/is not a member/);
   });
 });

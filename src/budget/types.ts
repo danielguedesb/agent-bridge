@@ -1,12 +1,4 @@
-/**
- * Shared type contract for the budget coordination layer (see budgetcoordinationplan.md v2.2).
- *
- * Ownership split:
- * - quota-source.ts / budget-state.ts / budget-coordinator.ts implement against these types (Codex).
- * - daemon/bridge/claude-adapter/cli wiring consumes them (Claude).
- *
- * Keep this file dependency-free; it is bundled into the plugin daemon.
- */
+/** Shared budget types for the probe, coordinator, daemon and clients. */
 
 /**
  * Max age (seconds since fetchedAt) for usage data to count as decision-grade.
@@ -24,10 +16,8 @@ export interface BudgetWindow {
   resetEpoch: number;
   /**
    * v3 layered amendment (§3.3): decision-grade burn fields produced by
- * agent-quota-guard's probe and passed through verbatim. AgentBridge NEVER
- * computes burn rates itself — these are consume-only. The group is absent
- * when the guard omitted them (old probe / not enough samples) or when any
- * of them failed strict validation (the whole group is dropped together).
+   * agent-quota-guard's probe and passed through verbatim. The group is absent
+   * when the probe omits the fields or any of them fail strict validation.
    */
   /** Guard EWMA burn rate (probe `burn_rate_pct_per_hour`), pct/h, ≥0. */
   burnRate?: number;
@@ -106,7 +96,7 @@ export type BudgetWindowKey = "fiveHour" | "weekly";
 export interface BurnRate {
   /** Guard burn rate (probe `burn_rate_pct_per_hour`). */
   pctPerHour: number;
-  /** Guard confidence gate (probe `burn_confident`); false/absent → 采样中. */
+  /** Guard confidence gate (probe `burn_confident`); false/absent → sampling. */
   confident: boolean;
 }
 
@@ -274,7 +264,7 @@ export interface BudgetState {
    */
   underutilization: { recommended: boolean; reason: string | null };
   effort: { claudeAdvice: string | null; codexTier: CodexTier };
-  /** Rendered Chinese directive for Claude, or null when nothing to say (dedup is the coordinator's job). */
+  /** Rendered directive for Claude, or null when nothing to say (dedup is the coordinator's job). */
   directiveToClaude: string | null;
 }
 

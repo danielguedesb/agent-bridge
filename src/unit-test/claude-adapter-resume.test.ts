@@ -215,7 +215,7 @@ describe("channel resume push — meta.resume_id", () => {
     const notifications = withMockedChannel(adapter);
 
     await adapter.pushNotification(
-      makeCodexMessage("额度窗口已刷新", { resumeId: "system_budget_claude_recovered_3" }),
+      makeCodexMessage("The quota window has reset", { resumeId: "system_budget_claude_recovered_3" }),
     );
 
     expect(notifications).toHaveLength(1);
