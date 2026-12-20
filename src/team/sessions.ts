@@ -114,10 +114,11 @@ export function launch(room: Workspace, spec: Omit<Launch, "cwd" | "dir" | "size
   });
 }
 
+/** `history` is the number of history lines to receive before the screen. */
 export function attach(session: Session, onData: (data: Buffer) => void, onClose: () => void,
-                       cols: number, rows: number, history = false): Socket {
+                       cols: number, rows: number, history = 0): Socket {
   const socket = createConnection(session.socket);
-  socket.write(`open ${cols} ${rows}${history ? " history" : ""}\n`);
+  socket.write(`open ${cols} ${rows}${history ? " history " + history : ""}\n`);
   socket.on("data", onData);
   socket.on("error", () => socket.destroy());
   socket.on("close", onClose);

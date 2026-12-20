@@ -8,6 +8,8 @@ import { encodeClaudeProjectDir } from "../claude-session";
 import { isProcessAlive } from "../process-lifecycle";
 import { listWorkspaces } from "../team/workspace";
 import { labelSeat, savedTeam } from "../team/lineup";
+import { createConnection } from "node:net";
+import { historyEnd } from "../team/pane";
 import { attach, resize, sessions, stopSessions } from "../team/sessions";
 import { TeamStore } from "../team/store";
 
@@ -1377,18 +1379,35 @@ if (id === "claude") {
     }
   }, 15000);
 
-  test("a pane viewer gets the history that a full-screen viewer leaves out", async () => {
+  test("a pane viewer gets the history that a full-screen viewer leaves out, as deep as it asks", async () => {
     stubInteractiveClients('for i in $(seq 1 60); do echo "line-$i-end"; done');
     await command("start", "agy", "--detach");
     const session = sessions(listWorkspaces(root)[0].dir)[0];
-    const screen = async (history?: boolean) => {
+    // "legacy" is the dashboard of the build before, which names no depth.
+    const screen = async (history?: number | "legacy") => {
       let output = "";
-      const socket = attach(session, bytes => { output += bytes; }, () => {}, 90, 25, history);
+      const onData = (bytes: Buffer) => { output += bytes; };
+      const socket = history === "legacy"
+        ? createConnection(session.socket).on("data", onData).on("error", () => {})
+        : attach(session, onData, () => {}, 90, 25, history);
+      if (history === "legacy") socket.write("open 90 25 history\n");
       try {
         await waitFor(() => output.includes("ready-agy"), "terminal screen");
         return output;
       } finally { socket.destroy(); }
     };
+    const rows = async (snapshot: string) => {
+      const pane = new Terminal({ cols: 90, rows: 25, allowProposedApi: true, scrollback: 1000 });
+      try {
+        await new Promise<void>(done => pane.write(snapshot, done));
+        const view = pane.buffer.active;
+        // The view opens on the prompt, with the history above it.
+        expect(view.viewportY).toBe(view.baseY);
+        const lines = Array.from({ length: view.length }, (_, y) => view.getLine(y)!.translateToString(true));
+        return { history: view.baseY, lines: lines.filter(line => /^line-\d+-end$/.test(line)) };
+      } finally { pane.dispose(); }
+    };
+    const numbered = (from: number) => Array.from({ length: 61 - from }, (_, i) => `line-${from + i}-end`);
     // A detached start already runs the first client. Let it finish printing,
     // so that every viewer below gets its lines from a snapshot.
     await waitFor(() => existsSync(join(dir, "agy.starts")), "client output");
@@ -1396,16 +1415,22 @@ if (id === "claude") {
     const fullScreen = await screen();
     expect(fullScreen).toContain("line-60-end");
     expect(fullScreen).not.toContain("line-30-end");
-    const history = await screen(true);
-    const pane = new Terminal({ cols: 90, rows: 25, allowProposedApi: true, scrollback: 1000 });
-    try {
-      await new Promise<void>(done => pane.write(history, done));
-      const lines = Array.from({ length: pane.buffer.active.length }, (_, y) => pane.buffer.active.getLine(y)!.translateToString(true));
-      expect(lines.filter(line => /^line-\d+-end$/.test(line))).toEqual(Array.from({ length: 60 }, (_, i) => `line-${i + 1}-end`));
-      // The view opens on the prompt, with the history above it.
-      expect(pane.buffer.active.viewportY).toBe(pane.buffer.active.baseY);
-      expect(pane.buffer.active.baseY).toBeGreaterThan(30);
-    } finally { pane.dispose(); }
+    expect(fullScreen).not.toContain("\x1b]7377");
+    const whole = await screen(1000);
+    const all = await rows(whole);
+    expect(all.lines).toEqual(numbered(1));
+    expect(all.history).toBeGreaterThan(30);
+    // The snapshot ends by saying how many older lines the owner kept back.
+    expect(whole.split("ready-agy").at(-1)).toContain(historyEnd(0));
+    const part = await screen(10);
+    const recent = await rows(part);
+    expect(recent.history).toBe(10);
+    expect(recent.lines).toEqual(numbered(61 - recent.lines.length));
+    expect(recent.lines.length).toBeLessThan(40);
+    expect(part).toContain(historyEnd(all.history - 10));
+    const legacy = await screen("legacy");
+    expect((await rows(legacy)).lines).toEqual(numbered(1));
+    expect(legacy).not.toContain("\x1b]7377");
   }, 15000);
 
   test("opening an unassigned client gives a plain shell and stopping its unopened peer never launches it", async () => {

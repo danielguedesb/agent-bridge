@@ -10,7 +10,7 @@ import { assignmentPrompt, BUILTINS, clientArgs, clientEnv, kickoff, type Room }
 import { interactiveArgs, recoverConversation, type Conversation } from "./conversations";
 import { watchInbox } from "./inbox-wake";
 import { isConversationId, TeamStore } from "./store";
-import { trackDisplayModes } from "./pane";
+import { historyEnd, recent, scrollback, trackDisplayModes } from "./pane";
 import type { Launch, Session } from "./sessions";
 
 // xterm processes writes in order, asynchronously. Output arriving after this
@@ -23,16 +23,20 @@ export function attachOutput(screen: Terminal, socket: Duplex, snapshot: () => s
     if (socket.destroyed) return;
     const frame = snapshot();
     if (frame === undefined) return;
-    socket.write(frame);
-    for (const chunk of pending) socket.write(chunk);
-    pending.length = 0;
-    queued = 0;
-    live = true;
+    // A whole history can exceed the limit below by itself. Output waits
+    // behind it until the viewer has taken it, and only that wait counts.
+    socket.write(frame, () => {
+      if (socket.destroyed || socket.writableEnded) return;
+      for (const chunk of pending) socket.write(chunk);
+      pending.length = 0;
+      queued = 0;
+      live = true;
+    });
     socket.resume();
   });
   return (chunk: Buffer) => {
-    if (socket.destroyed) return;
-    if (socket.writableLength + queued + chunk.length > 4 * 1024 * 1024) socket.destroy();
+    if (socket.destroyed || socket.writableEnded) return;
+    if ((live ? socket.writableLength : queued) + chunk.length > 4 * 1024 * 1024) socket.destroy();
     else if (live) socket.write(chunk);
     else {
       pending.push(chunk);
@@ -70,7 +74,7 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
                      store: TeamStore, session: string, assigned = false) {
   const { client, path } = spec;
   const size = spec.size ?? { cols: 120, rows: 36 };
-  const screen = new Terminal({ ...size, allowProposedApi: true, scrollback: 1000 });
+  const screen = new Terminal({ ...size, allowProposedApi: true, scrollback });
   const display = trackDisplayModes(screen);
   const snapshot = new SerializeAddon();
   screen.loadAddon(snapshot);
@@ -115,7 +119,7 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
       wake?.stop();
       void stopClient(proc).then(finish);
     },
-    connect(socket: Socket, op: string, width: number, height: number, detail?: string) {
+    connect(socket: Socket, op: string, width: number, height: number, detail?: string, depth?: string) {
       if (op === "inbox" && wake) return wake.listen(socket, detail === "turn");
       if (op !== "open" && op !== "resize") return socket.end();
       if ((screen.cols !== width || screen.rows !== height)
@@ -125,14 +129,19 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
         tty.resize(width, height);
       }
       if (op === "resize") return socket.end();
-      viewer?.end();
+      // The view that this one replaces has no use for what it has not read.
+      viewer?.destroy();
       viewer = socket;
       forward = attachOutput(screen, socket, () => {
         if (tty.closed || viewer !== socket) return;
-        // Only a viewer that keeps its own scrollback asks for the history.
-        return snapshot.serialize(detail === "history" ? undefined : { scrollback: 0 })
+        // Only a viewer that keeps its own scrollback asks for history. One
+        // that names a depth also learns how many older lines there are.
+        const asked = Number(depth);
+        const lines = detail !== "history" ? 0 : asked > 0 ? Math.min(Math.trunc(asked), scrollback) : recent;
+        return snapshot.serialize({ scrollback: lines })
           + (display.cursorVisible ? "" : "\x1b[?25l")
-          + (display.sgrMouse ? "\x1b[?1006h" : "");
+          + (display.sgrMouse ? "\x1b[?1006h" : "")
+          + (depth === undefined ? "" : historyEnd(Math.max(0, screen.buffer.normal.baseY - lines)));
       });
       socket.on("data", data => {
         if (viewer !== socket || tty.closed) return;
@@ -170,9 +179,9 @@ function onFirstUse(spec: Launch, room: Room, finish: () => void, chat: Conversa
       if (running) running.stop();
       else finish();
     },
-    connect(socket: Socket, op: string, width: number, height: number, detail?: string) {
+    connect(socket: Socket, op: string, width: number, height: number, detail?: string, depth?: string) {
       if (op !== "open" && !running) return socket.end();
-      try { start(true)!.connect(socket, op, width, height, detail); }
+      try { start(true)!.connect(socket, op, width, height, detail, depth); }
       catch { clearInterval(timer); socket.end(); finish(); }
     },
   };
@@ -304,13 +313,13 @@ export async function runTerminal() {
       socket.pause();
       socket.off("data", handshake);
       if (i + 1 < data.length) socket.unshift(data.subarray(i + 1));
-      // "open COLS ROWS [history]", "resize COLS ROWS", "inbox [turn]" or "stop".
-      const [op, cols, rows, option] = header.split(" ");
+      // "open COLS ROWS [history [LINES]]", "resize COLS ROWS", "inbox [turn]" or "stop".
+      const [op, cols, rows, option, depth] = header.split(" ");
       if (op === "stop") {
         waiting.add(socket);
         stop();
       } else {
-        child.connect(socket, op, Number(cols), Number(rows), option ?? cols);
+        child.connect(socket, op, Number(cols), Number(rows), option ?? cols, depth);
       }
     }
     socket.on("data", handshake);

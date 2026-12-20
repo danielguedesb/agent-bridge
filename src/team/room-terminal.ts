@@ -1,13 +1,15 @@
 import type { Socket } from "node:net";
 import type { RoomView } from "./dashboard";
-import { Pane } from "./pane";
+import { Pane, recent, scrollback } from "./pane";
 import { roomSidebar, sidebarWidth } from "./room-sidebar";
+import { copy } from "./selection";
 import { attach, resize, type Session } from "./sessions";
 
 const { stdout } = process;
 export const clear = "\x1b[H\x1b[2J";
 export const restore = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?1005l\x1b[?1015l\x1b[?2004l\x1b[?1l\x1b[r\x1b[?25h\x1b[0m";
-const click = "\x1b[?1000h\x1b[?1006h";
+// Presses, releases and the motion of a held button, which a selection needs.
+const click = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const pasteStart = "\x1b[200~";
 const pasteEnd = "\x1b[201~";
 const mouseReport = /\x1b\[<(\d+);(\d+);(\d+)([mM])/g;
@@ -15,7 +17,12 @@ const focusReport = /\x1b\[[IO]/g;
 const wheelReport = /\x1b\[<6[45];\d+;\d+M$/;
 // Ctrl+X starts a native chord in these clients. In agy it cuts the selection.
 const chordClients = ["claude", "codex"];
-const wheelArrows = /(\x1b\[<64;\d+;\d+M)(?:\x1b[\[O]A)+|(\x1b\[<65;\d+;\d+M)(?:\x1b[\[O]B)+/g;
+const wheelArrows = /(\x1b\[<6[45];\d+;\d+M)(?:\x1b[\[O][AB])+/g;
+// The start of an escape sequence at the end of a read: a key, a mouse report
+// or a paste marker that the next read completes.
+const unfinished = /\x1b(?:\[[<?]?[\d;]*|O)?$/;
+// Shift, Alt and Ctrl in the button of a mouse report.
+const modifiers = 28;
 
 // A viewer is disposable. Each terminal's PTY and scroll state live in its
 // owner process and continue running when another client receives input.
@@ -31,11 +38,28 @@ export class RoomTerminal {
   private chordUntil = 0;
   private wheel = "";
   private wheelUntil = 0;
+  private cut?: Buffer;
+  private cutTimer?: ReturnType<typeof setTimeout>;
+  private pressed = { at: 0, x: 0, y: 0, count: 0 };
+  private copy = (text: string) => copy(text, bytes => stdout.write(bytes));
   private session!: Session;
 
-  constructor(private room: RoomView, session: Session, private back: (pending?: Buffer) => void,
+  constructor(private room: RoomView, session: Session, private leave: (pending: Buffer) => void,
               private openCloseMenu: () => void) {
     this.open(session);
+  }
+
+  // The dashboard reads on from what is left of a read, and from the start of
+  // a sequence that its next read completes.
+  private back(pending?: Buffer) {
+    this.leave(pending ? Buffer.concat([pending, this.held()]) : this.held());
+  }
+
+  private held() {
+    clearTimeout(this.cutTimer);
+    const cut = this.cut ?? Buffer.alloc(0);
+    this.cut = undefined;
+    return cut;
   }
 
   get selected() { return this.session.id; }
@@ -54,31 +78,37 @@ export class RoomTerminal {
   private open(session: Session) {
     this.dispose();
     this.session = session;
-    const { cols, rows } = this.measure();
     stdout.write(restore + clear);
-    // A pane scrolls its own copy of the history. The host's alternate
-    // screen keeps none, so a full-screen view asks only for the screen.
-    const socket = attach(session, bytes => {
+    this.connect();
+    if (this.zoom) return;
+    stdout.write("\x1b[?25l" + click);
+    this.refresh(this.room);
+  }
+
+  // A pane scrolls its own copy of the history and opens with the recent part.
+  // `top` replaces a pane that reached the top of that part by one with all
+  // of it, at the same line. The host's alternate screen keeps no history,
+  // so a full-screen view asks only for the screen.
+  private connect(top?: number) {
+    const { cols, rows } = this.measure();
+    this.socket?.destroy();
+    this.pane?.dispose();
+    const socket = this.socket = attach(this.session, bytes => {
       if (this.socket !== socket) return;
       if (this.pane) this.pane.feed(bytes);
       else stdout.write(bytes);
     }, () => {
       if (this.socket === socket) this.back();
-    }, cols, rows, !this.zoom);
-    this.socket = socket;
-    if (this.zoom) return;
-    this.pane = new Pane(cols, rows, this.left, frame => {
+    }, cols, rows, this.zoom ? 0 : top === undefined ? recent : scrollback);
+    this.pane = this.zoom ? undefined : new Pane(cols, rows, this.left, frame => {
       if (this.socket !== socket) return;
       const tracking = this.pane?.mouseMode;
       if (tracking && tracking !== this.tracking) {
         this.tracking = tracking;
-        stdout.write("\x1b[?1002l\x1b[?1003l" + click
-          + (tracking === "drag" ? "\x1b[?1002h" : tracking === "any" ? "\x1b[?1003h" : ""));
+        stdout.write("\x1b[?1003l" + click + (tracking === "any" ? "\x1b[?1003h" : ""));
       }
       stdout.write(frame);
-    }, reply => { if (!socket.destroyed) socket.write(reply); });
-    stdout.write("\x1b[?25l" + click);
-    this.refresh(this.room);
+    }, reply => { if (!socket.destroyed) socket.write(reply); }, top);
   }
 
   // Preserve a manually scrolled roster across status updates. Opening a
@@ -117,11 +147,27 @@ export class RoomTerminal {
     return true;
   }
 
-  private mouse(button: number, x: number, y: number, release: boolean) {
+  private report(button: number, x: number, y: number, release: boolean) {
+    if (this.pane?.sgrMouse) {
+      this.socket?.write("\x1b[<" + button + ";" + x + ";" + y + (release ? "m" : "M"));
+    } else if (x <= 223 && y <= 223 && !(release && this.pane?.mouseMode === "x10")) {
+      this.socket?.write(Buffer.from([27, 91, 77, 32 + (release ? 3 : button), x + 32, y + 32]));
+    }
+  }
+
+  private mouse(button: number, x: number, y: number, release: boolean, now: number) {
     if (!this.pane) return;
+    const wheel = button === 64 || button === 65;
+    if (wheel && release) return;
+    // A selection that began in the pane ends wherever the button comes up.
+    // A press starts none over the sidebar, even if a release went missing.
+    if (!wheel && (this.pane.selecting && (release || button & 32) || x > this.left && this.pane.mouseMode === "none")) {
+      this.select(button, x - this.left, y, release, now);
+      return;
+    }
     if (x <= this.left) {
       if (!this.sidebar || release) return;
-      if (button === 64 || button === 65) {
+      if (wheel) {
         this.refresh(this.room, this.sidebar.offset + (button === 64 ? -3 : 3));
         return;
       }
@@ -135,18 +181,55 @@ export class RoomTerminal {
       return;
     }
     if (this.pane.mouseMode === "none") {
-      if (button === 64 || button === 65) this.pane.scroll(button === 64 ? -3 : 3);
+      // At the top of its recent history the pane names the line to reload
+      // at. A reload would drop a selection that is still being made.
+      const top = this.pane.scroll(button === 64 ? -3 : 3);
+      if (top && !this.pane.selecting) this.connect(top);
       return;
     }
-    x -= this.left;
-    if (this.pane.sgrMouse) {
-      this.socket?.write("\x1b[<" + button + ";" + x + ";" + y + (release ? "m" : "M"));
-    } else if (x <= 223 && y <= 223 && !(release && this.pane.mouseMode === "x10")) {
-      this.socket?.write(Buffer.from([27, 91, 77, 32 + (release ? 3 : button), x + 32, y + 32]));
+    // The host reports the motion of a held button for the room's sake.
+    const moving = button & 32 && this.pane.mouseMode !== "drag" && this.pane.mouseMode !== "any";
+    if (!moving) this.report(button, x - this.left, y, release);
+  }
+
+  // A client that does not track the mouse leaves it to the terminal, where a
+  // drag selects text. The pane does that here, and copies on release because
+  // the host terminal's own copy shortcut knows nothing of this selection.
+  private select(button: number, x: number, y: number, release: boolean, now: number) {
+    if (!this.pane) return;
+    // A modifier that goes down during a drag must not strand the selection.
+    const plain = button & ~modifiers;
+    if (plain === 32) {
+      // A drag is no part of a double press.
+      this.pressed.count = 0;
+      this.pane.drag(x, y);
+    } else if (plain === 0 && release) {
+      const text = this.pane.release();
+      if (text) this.copy(text);
+    } else if (button === 0) {
+      const last = this.pressed;
+      const count = now - last.at < 400 && last.x === x && last.y === y ? last.count % 3 + 1 : 1;
+      this.pressed = { at: now, x, y, count };
+      this.pane.press(x, y, count);
     }
   }
 
+  // The kernel hands over a burst of input in pieces, which can end inside an
+  // escape sequence. Its start waits for the rest, so that neither half
+  // reaches the client as text. An Escape key arrives alone and never waits.
+  // What waits outlives a switch to another view, where the rest arrives.
   input(bytes: Buffer) {
+    if (this.cut) bytes = Buffer.concat([this.held(), bytes]);
+    const start = bytes.length > 1 ? bytes.subarray(-24).toString("latin1").match(unfinished)?.[0].length : 0;
+    if (start) {
+      this.cut = Buffer.from(bytes.subarray(-start));
+      this.cutTimer = setTimeout(() => this.typed(this.held()), 20);
+      bytes = bytes.subarray(0, -start);
+    }
+    if (bytes.length) this.typed(bytes);
+  }
+
+  private typed(bytes: Buffer) {
     // A delimiter can cross reads. Its prefix was already forwarded, so
     // keep it for recognition only and never delay a standalone Escape.
     const prior = this.pastePrefix.length;
@@ -173,12 +256,13 @@ export class RoomTerminal {
     else this.keys(bytes.subarray(from));
   }
 
-  // IntelliJ's classic terminal follows each wheel report in the alternate
-  // screen with arrow keys for the same turn, often in a later read. The
-  // report already scrolled, so keep those keys from the client's prompt.
+  // Some terminals also send arrow keys for a wheel turn on the alternate
+  // screen, often in a later read and not always in the turn's direction. No
+  // hand presses a key that soon after a turn, so keep them from the client's
+  // prompt: the report already scrolled.
   private withoutWheelArrows(key: string, now: number) {
     const last = now < this.wheelUntil ? this.wheel : "";
-    const kept = (last + key).replace(wheelArrows, "$1$2").slice(last.length);
+    const kept = (last + key).replace(wheelArrows, "$1").slice(last.length);
     // Only a report starts the wait. Its arrows follow within milliseconds,
     // and a key that the operator holds must get through once it has passed.
     const report = kept.match(wheelReport)?.[0];
@@ -195,7 +279,7 @@ export class RoomTerminal {
     // A lone Ctrl+X starts a native chord such as Claude Code's Ctrl+X Ctrl+S,
     // and Claude Code waits three seconds for the second key. The read with
     // that key belongs to the client. Mouse and focus reports aren't
-    // keystrokes. As below, a report is expected whole within one read.
+    // keystrokes.
     const typed = key.replace(mouseReport, "").replace(focusReport, "");
     const chord = typed !== "" && now < this.chordUntil;
     if (typed) {
@@ -224,7 +308,7 @@ export class RoomTerminal {
       for (const match of key.matchAll(mouseReport)) {
         if (match.index > offset) this.send(bytes.subarray(offset, match.index));
         // A back press ends this view. Consume its release in the same read.
-        if (this.mouse(Number(match[1]), Number(match[2]), Number(match[3]), match[4] === "m")) return;
+        if (this.mouse(Number(match[1]), Number(match[2]), Number(match[3]), match[4] === "m", now)) return;
         offset = match.index + match[0].length;
       }
       if (offset) bytes = bytes.subarray(offset);

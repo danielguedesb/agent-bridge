@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RoomView } from "../team/dashboard";
+import { historyEnd, scrollback } from "../team/pane";
 import { RoomTerminal } from "../team/room-terminal";
 
 const start = "\x1b[200~";
@@ -20,6 +21,7 @@ function setup(left = 8, mouseMode = "vt200", sgrMouse = true, agents = ["claude
   const sidebar = { clients: new Map([[6, "codex-2"]]), backRows: new Set([2, 3, 15]), offset: 0 };
   const terminal: RoomTerminal = Object.assign(Object.create(RoomTerminal.prototype), {
     pastePrefix: "", pasting: false,
+    pressed: { at: 0, x: 0, y: 0, count: 0 }, copy: (text: string) => actions.push("copy " + text),
     session: { id: agents[0] },
     room: {
       sessions: [...agents.map(id => ({ id, mode: "terminal" })), { id: "worker", mode: "background" }],
@@ -32,7 +34,26 @@ function setup(left = 8, mouseMode = "vt200", sgrMouse = true, agents = ["claude
       sidebar.offset = offset;
       actions.push("roster " + offset);
     },
-    pane: { mouseMode, sgrMouse, scroll: (n: number) => actions.push("scroll " + n), follow: () => { followed++; } },
+    pane: {
+      mouseMode, sgrMouse, selecting: false,
+      scroll: (n: number) => { actions.push("scroll " + n); return 0; }, follow: () => { followed++; },
+      // Stand in for the pane's selection: a press holds it and a drag gives it text.
+      press(x: number, y: number, presses: number) {
+        this.selecting = true;
+        this.text = "";
+        actions.push(`press ${x},${y} x${presses}`);
+      },
+      drag(x: number, y: number) {
+        this.text = `to ${x},${y}`;
+        actions.push(`drag ${x},${y}`);
+      },
+      release() {
+        this.selecting = false;
+        return this.text;
+      },
+      text: "",
+    },
+    connect: (top: number) => actions.push("reload " + top),
     switchTo: (id: string) => actions.push("switch " + id),
     back: () => actions.push("back"),
     openCloseMenu: () => actions.push("open close menu"),
@@ -121,7 +142,7 @@ describe("agent switching", () => {
   });
 
   test("mouse and focus reports between keystrokes leave the chord pending", () => {
-    const { input, actions, sent } = setup();
+    const { input, actions, sent } = setup(8, "any");
     input(ctrlX);
     input("\x1b[O");
     input("\x1b[<0;12;4M\x1b[<0;12;4m");
@@ -208,9 +229,9 @@ describe("room terminal mouse input", () => {
 
   test("wheel events over the sidebar scroll only the roster and preserve arrow keys", () => {
     const { input, actions, sent } = setup();
-    input("\x1b[<65;8;6M\x1b[A\x1b[<64;1;6M\x1b[B");
+    input("\x1b[A\x1b[<65;8;6Mx\x1b[B\x1b[<64;1;6M");
     expect(actions).toEqual(["roster 3", "roster 0"]);
-    expect(sent().toString()).toBe("\x1b[A\x1b[B");
+    expect(sent().toString()).toBe("\x1b[Ax\x1b[B");
   });
 
   test("SGR clicks and drags use client columns and unchanged rows, including the first row", () => {
@@ -223,8 +244,9 @@ describe("room terminal mouse input", () => {
     expect(collapsed.sent().toString()).toBe("\x1b[<0;1;2M");
   });
 
-  // IntelliJ's classic terminal sends both for one turn in the alternate screen.
-  test("arrow keys that repeat a wheel report never reach the client, in the same read or the next", () => {
+  // Some terminals send both for one turn on the alternate screen, or an
+  // arrow key of either direction for the sideways part of a trackpad swipe.
+  test("arrow keys that follow a wheel report never reach the client, in the same read or the next", () => {
     const clock = spyOn(performance, "now");
     try {
       for (const [up, down] of [["\x1b[A", "\x1b[B"], ["\x1bOA", "\x1bOB"]]) {
@@ -241,6 +263,16 @@ describe("room terminal mouse input", () => {
         const tracked = setup(8, "vt200");
         tracked.input("\x1b[<64;40;5M" + up.repeat(3));
         expect(tracked.sent().toString()).toBe("\x1b[<64;32;5M");
+        // The other direction is no keystroke either, and the pane stays scrolled.
+        const drift = setup(8, "none");
+        clock.mockReturnValue(3000);
+        drift.input("\x1b[<64;40;5M" + down);
+        clock.mockReturnValue(3008);
+        drift.input(up + down);
+        drift.input("\x1b[<65;40;5M" + up + down + up);
+        expect(drift.sent()).toHaveLength(0);
+        expect(drift.actions).toEqual(["scroll -3", "scroll 3"]);
+        expect(drift.followed()).toBe(0);
       }
     } finally { clock.mockRestore(); }
   });
@@ -258,7 +290,7 @@ describe("room terminal mouse input", () => {
     // Within one read the later of a keystroke and a wheel turn decides.
     for (const [read, order] of [["\x1b[<64;40;5Ma", ["scroll -3", "follow"]], ["a\x1b[<64;40;5M", ["follow", "scroll -3"]]] as const) {
       const { input, actions, terminal } = setup(8, "none");
-      Object.assign(terminal, { pane: { mouseMode: "none", scroll: (n: number) => actions.push("scroll " + n), follow: () => actions.push("follow") } });
+      Object.assign(terminal, { pane: { mouseMode: "none", scroll: (n: number) => { actions.push("scroll " + n); return 0; }, follow: () => actions.push("follow") } });
       input(read);
       expect(actions).toEqual([...order]);
     }
@@ -269,8 +301,7 @@ describe("room terminal mouse input", () => {
     try {
       const { input, actions, sent } = setup(8, "none");
       clock.mockReturnValue(1000);
-      // The other direction, a key in between, a click and a late key are no echo.
-      input("\x1b[<64;40;5M\x1b[B");
+      // A key in between, a click and a late key are no echo.
       input("\x1b[<64;40;5M");
       input("x");
       input("\x1b[A");
@@ -290,9 +321,9 @@ describe("room terminal mouse input", () => {
         clock.mockReturnValue(time);
         input("\x1b[A");
       }
-      expect(sent().toString()).toBe("\x1b[B" + "x\x1b[A" + "\x1b[A" + "\x1b[B" + "\x1b[A\x1b[B"
+      expect(sent().toString()).toBe("x\x1b[A" + "\x1b[A" + "\x1b[B" + "\x1b[A\x1b[B"
         + start + "text" + end + "\x1b[A" + "\x1b[A".repeat(2));
-      expect(actions).toEqual(["scroll -3", "scroll -3", "scroll 3", "scroll -3", "scroll -3"]);
+      expect(actions).toEqual(["scroll -3", "press 32,5 x1", "scroll 3", "scroll -3", "scroll -3"]);
     } finally { clock.mockRestore(); }
   });
 
@@ -314,6 +345,107 @@ describe("room terminal mouse input", () => {
     local.input("\x1b[<64;8;1M\x1b[<64;9;1M\x1b[<65;9;1M");
     expect(local.actions).toEqual(["roster -3", "scroll -3", "scroll 3"]);
     expect(local.sent()).toHaveLength(0);
+  });
+});
+
+describe("room terminal wheel input", () => {
+  test("each report is three lines in both directions, however fast they come", () => {
+    const clock = spyOn(performance, "now");
+    try {
+      const { input, actions, sent } = setup(8, "none");
+      [64, 64, 65, 64, 65, 65].forEach((button, i) => {
+        clock.mockReturnValue(1000 + i * 4);
+        input(`\x1b[<${button};40;5M`);
+      });
+      // A release report of the wheel, which some terminals send, is no turn.
+      input("\x1b[<64;40;5m\x1b[<65;40;5m");
+      expect(actions).toEqual(["scroll -3", "scroll -3", "scroll 3", "scroll -3", "scroll 3", "scroll 3"]);
+      expect(sent()).toHaveLength(0);
+    } finally { clock.mockRestore(); }
+  });
+
+  test("the pane reloads with its whole history once a wheel turn reaches the top of the recent part", () => {
+    const { input, actions, terminal } = setup(8, "none");
+    Object.assign(terminal, { pane: { mouseMode: "none", scroll: (n: number) => { actions.push("scroll " + n); return n < 0 ? 940 : 0; } } });
+    input("\x1b[<65;40;5M");
+    input("\x1b[<64;40;5M");
+    expect(actions).toEqual(["scroll 3", "scroll -3", "reload 940"]);
+  });
+});
+
+describe("room terminal input cut by a read", () => {
+  // A burst of wheel turns fills the read buffer, which then ends anywhere.
+  const cases: [name: string, mode: string, bytes: string][] = [
+    ["a wheel report and its arrow keys", "none", "a\x1b[<64;40;5M\x1b[A\x1bOA\x1b[<65;40;5M\x1b[Bb"],
+    ["a report for a client that tracks the mouse", "any", "\x1b[<0;40;5M\x1b[<35;41;5M\x1b[<0;41;5m\x1b[<65;120;37M"],
+    ["keys, focus reports and a paste", "none", "\x1b[A\x1b[1;5C\x1bOB\x1b[I" + start + "\x1b[<64;40;5M" + end + "\x1b[18~"],
+  ];
+  for (const [name, mode, bytes] of cases) {
+    test(`${name} mean the same at every split`, () => {
+      const whole = setup(8, mode);
+      whole.input(bytes);
+      const same = (...pieces: string[]) => {
+        // A read of nothing but Escape is the Escape key, which never waits.
+        if (pieces.includes("\x1b")) return;
+        const cut = setup(8, mode);
+        for (const piece of pieces) cut.input(piece);
+        expect([pieces, cut.sent().toString(), cut.actions]).toEqual([pieces, whole.sent().toString(), whole.actions]);
+      };
+      for (let split = 1; split < bytes.length; split++) {
+        same(bytes.slice(0, split), bytes.slice(split));
+        // In three pieces as well, the middle one a single byte or two.
+        for (const middle of [1, 2]) {
+          if (split + middle < bytes.length) same(bytes.slice(0, split), bytes.slice(split, split + middle), bytes.slice(split + middle));
+        }
+      }
+    });
+  }
+
+  test("an Escape key passes at once, and a sequence that never ends is passed on after a moment", async () => {
+    const { input, sent, actions } = setup(8, "none");
+    input("\x1b");
+    expect(sent().toString()).toBe("\x1b");
+    input("x\x1b");
+    expect(sent().toString()).toBe("\x1bx");
+    input("\x1b[<64;40");
+    await Bun.sleep(60);
+    expect(sent().toString()).toBe("\x1bx\x1b\x1b[<64;40");
+    // What it held back keeps its place before later input.
+    input("y\x1b[");
+    input("Zz");
+    expect(sent().toString()).toBe("\x1bx\x1b\x1b[<64;40y\x1b[Zz");
+    expect(actions).toEqual([]);
+  });
+
+  test("a report that a read cuts short completes in the view that a click in the same read opened", () => {
+    const { input, actions, sent, terminal } = setup(8, "none");
+    // A press on a client in the sidebar, then the start of a wheel report.
+    input("\x1b[<0;8;6M\x1b[<0;8;6m\x1b[<64;40");
+    expect(actions).toEqual(["switch codex-2"]);
+    // Opening that client starts a new connection.
+    const view = { socket: (terminal as unknown as { socket: unknown }).socket, pane: (terminal as unknown as { pane: unknown }).pane };
+    Object.assign(terminal, { socket: undefined, pane: undefined });
+    terminal.dispose();
+    Object.assign(terminal, view);
+    input(";5M");
+    expect(actions).toEqual(["switch codex-2", "scroll -3"]);
+    expect(sent()).toHaveLength(0);
+  });
+
+  test("the start of a key that follows Ctrl+G or a back press goes to the dashboard with the rest of the read", async () => {
+    for (const [read, pending] of [["\x07j\x1b[", "j\x1b["], ["\x07\x1bO", "\x1bO"], ["\x1b[<0;4;2M\x1b[<0;4;2", "\x1b[<0;4;2"], ["\x07", ""]]) {
+      const { input, sent, terminal } = setup(8, "none");
+      const left: string[] = [];
+      // The actual way out, which the other tests replace.
+      delete (terminal as unknown as { back?: unknown }).back;
+      Object.assign(terminal, { leave: (bytes: Buffer) => left.push(bytes.toString("latin1")) });
+      input(read);
+      expect(left).toEqual([pending]);
+      // Nothing is left behind to arrive late.
+      await Bun.sleep(40);
+      expect(left).toHaveLength(1);
+      expect(sent()).toHaveLength(0);
+    }
   });
 });
 
@@ -341,7 +473,140 @@ describe("room terminal connection", () => {
       terminal.input(Buffer.from("\x1b[18~"));
       await arrived(3);
       // The sidebar takes 16 of 100 columns.
-      expect(headers).toEqual(["open 84 30 history\n", "open 100 30\n", "open 84 30 history\n"]);
+      expect(headers).toEqual(["open 84 30 history 1000\n", "open 100 30\n", "open 84 30 history 1000\n"]);
+    } finally {
+      terminal?.dispose();
+      host.mockRestore();
+      for (const [key, original] of size) {
+        if (original) Object.defineProperty(process.stdout, key, original);
+        else delete (process.stdout as { columns?: number; rows?: number })[key];
+      }
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("room terminal selection", () => {
+  test("a drag over a client that does not track the mouse selects, and the release copies", () => {
+    const { input, actions, sent, followed } = setup(8, "none");
+    input("\x1b[<0;20;5M");
+    input("\x1b[<32;21;5M\x1b[<32;30;7M");
+    // The button comes up over the sidebar, and the selection still ends.
+    input("\x1b[<32;3;6M\x1b[<0;3;6m");
+    expect(actions).toEqual(["press 12,5 x1", "drag 13,5", "drag 22,7", "drag -5,6", "copy to -5,6"]);
+    // A plain click, and the other buttons, copy nothing.
+    actions.length = 0;
+    input("\x1b[<0;20;5M\x1b[<0;20;5m\x1b[<2;20;5M\x1b[<34;21;5M\x1b[<2;21;5m\x1b[<1;20;5M\x1b[<1;20;5m");
+    expect(actions).toEqual(["press 12,5 x1"]);
+    expect(sent()).toHaveLength(0);
+    expect(followed()).toBe(0);
+  });
+
+  test("a modifier key that goes down during a drag does not strand the selection", () => {
+    // Shift is 4, Alt 8 and Ctrl 16 in the button of a report.
+    for (const held of [4, 8, 16, 28]) {
+      const { input, actions, sent } = setup(8, "none");
+      input(`\x1b[<0;20;5M\x1b[<${32 + held};25;5M\x1b[<${held};25;5m`);
+      expect(actions).toEqual(["press 12,5 x1", "drag 17,5", "copy to 17,5"]);
+      // A press with a modifier belongs to the host terminal and starts nothing.
+      input(`\x1b[<${held};20;5M`);
+      expect(actions).toHaveLength(3);
+      expect(sent()).toHaveLength(0);
+    }
+  });
+
+  test("a release that the terminal never sent leaves the sidebar usable", () => {
+    const { input, actions } = setup(8, "none");
+    input("\x1b[<0;20;5M\x1b[<32;21;5M");
+    // The button came up outside the window. The next press is a click on a client.
+    input("\x1b[<0;8;6M\x1b[<0;8;6m");
+    expect(actions).toEqual(["press 12,5 x1", "drag 13,5", "switch codex-2", "copy to 13,5"]);
+  });
+
+  test("a second press on the same cell takes the word and a third the line, within 400 ms", () => {
+    const clock = spyOn(performance, "now");
+    try {
+      const { input, actions } = setup(8, "none");
+      const press = (time: number, x = 20) => {
+        clock.mockReturnValue(time);
+        input(`\x1b[<0;${x};5M\x1b[<0;${x};5m`);
+      };
+      for (const time of [1000, 1200, 1400, 1600]) press(time);
+      press(1800, 21);
+      press(2300, 21);
+      expect(actions).toEqual(["press 12,5 x1", "press 12,5 x2", "press 12,5 x3", "press 12,5 x1", "press 13,5 x1", "press 13,5 x1"]);
+    } finally { clock.mockRestore(); }
+  });
+
+  test("the history is not reloaded under a selection that is still being made", () => {
+    const { input, actions, terminal } = setup(8, "none");
+    const pane = (terminal as unknown as { pane: { scroll: (lines: number) => number } }).pane;
+    pane.scroll = lines => { actions.push("scroll " + lines); return 500; };
+    input("\x1b[<0;20;5M\x1b[<64;20;5M");
+    input("\x1b[<0;20;5m\x1b[<64;20;5M");
+    expect(actions).toEqual(["press 12,5 x1", "scroll -3", "scroll -3", "reload 500"]);
+  });
+
+  test("a client that tracks the mouse keeps its own selection and sees motion only if it asked", () => {
+    for (const [mode, motion] of [["x10", false], ["vt200", false], ["drag", true], ["any", true]] as const) {
+      const { input, actions, sent } = setup(8, mode);
+      input("\x1b[<0;20;5M\x1b[<32;21;5M\x1b[<35;22;5M\x1b[<0;22;5m");
+      expect(actions).toEqual([]);
+      expect(sent().toString()).toBe("\x1b[<0;12;5M" + (motion ? "\x1b[<32;13;5M\x1b[<35;14;5M" : "") + "\x1b[<0;14;5m");
+    }
+  });
+});
+
+describe("room terminal history", () => {
+  test("the top of the recent history reloads the view with all of it, and the screen is never cleared for it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "abg-view-"));
+    const headers: string[] = [];
+    // An owner with 200 lines that opens a pane with the last 60. It has 15
+    // more by the time the pane asks for all of them.
+    const server = createServer(socket => {
+      socket.on("error", () => {});
+      socket.once("data", data => {
+        const header = data.toString();
+        headers.push(header);
+        const deep = header.includes(" history " + scrollback);
+        const lines = Array.from({ length: deep ? 215 : 60 }, (_, i) => "line-" + (deep ? i : i + 140));
+        socket.write(lines.join("\r\n") + historyEnd(deep ? 0 : 140));
+      });
+    });
+    await new Promise<void>(done => server.listen(join(dir, "pty"), done));
+    const host = spyOn(process.stdout, "write").mockImplementation(() => true);
+    const painted = () => host.mock.calls.map(call => String(call[0])).join("");
+    const shows = async (text: string) => {
+      for (let i = 0; !painted().includes(text) && i < 200; i++) await Bun.sleep(10);
+      return painted().includes(text);
+    };
+    const size = (["columns", "rows"] as const).map(key => [key, Object.getOwnPropertyDescriptor(process.stdout, key)] as const);
+    const room = { project: "/tmp/project", name: "main", dir, units: [], sessions: [] } as unknown as RoomView;
+    let terminal: RoomTerminal | undefined;
+    try {
+      Object.defineProperty(process.stdout, "columns", { value: 100, configurable: true });
+      Object.defineProperty(process.stdout, "rows", { value: 30, configurable: true });
+      terminal = new RoomTerminal(room, { id: "claude", pid: 1, socket: join(dir, "pty"), mode: "terminal" }, () => {}, () => {});
+      expect(await shows("line-199")).toBe(true);
+      // Thirty lines sit above the screen: nine turns of three stay below their top.
+      terminal.input(Buffer.from("\x1b[<64;50;5M".repeat(9)));
+      await Bun.sleep(30);
+      expect(headers).toEqual(["open 84 30 history 1000\n"]);
+      host.mockClear();
+      // The tenth turn reaches the top, and two more arrive while the history loads.
+      terminal.input(Buffer.from("\x1b[<64;50;5M".repeat(3)));
+      expect(await shows("line-134")).toBe(true);
+      expect(headers).toEqual(["open 84 30 history 1000\n", `open 84 30 history ${scrollback}\n`]);
+      // The view is where it was, whatever the client has written since.
+      expect(painted()).not.toContain("\x1b[2J");
+      expect(painted()).not.toContain("line-170");
+      expect(painted()).not.toContain("line-133");
+      // The whole history is there now, and its top asks for nothing more.
+      terminal.input(Buffer.from("\x1b[<64;50;5M".repeat(60)));
+      expect(await shows("line-0")).toBe(true);
+      await Bun.sleep(30);
+      expect(headers).toHaveLength(2);
     } finally {
       terminal?.dispose();
       host.mockRestore();

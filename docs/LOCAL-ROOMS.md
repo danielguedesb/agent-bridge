@@ -97,7 +97,19 @@ In full screen (**F7**) or with only one interactive agent, **Ctrl+S** and **Ctr
 
 In Claude Code and Codex, **Ctrl+S**, **Ctrl+A** or **Ctrl+]** pressed within three seconds after **Ctrl+X** also goes to the client, so a native chord such as **Ctrl+X Ctrl+S** in Claude Code works beside the sidebar. Three seconds is how long Claude Code waits for the second key. **Ctrl+G**, **Ctrl+Q** and **F7** keep their room function.
 
-Over an agent's terminal the mouse wheel scrolls up to 1,000 lines of its output, including what it printed before you opened it. Typing returns to the prompt. A client that tracks the mouse itself receives the wheel instead, and a client on its alternate screen has no history to scroll. Full screen has no history: the room stays on the host terminal's alternate screen, where most terminals turn the wheel into arrow keys. Press **F7** again to scroll back.
+#### Scroll and select
+
+Beside the sidebar the room takes the place of your terminal's own scrollback and selection, because it needs the mouse for the sidebar.
+
+Over an agent's terminal the mouse wheel or a trackpad swipe scrolls its output, including what it printed before you opened it. The **Up** and **Down** keys stay with the client's prompt. Typing returns to the prompt. AgentBridge sets no limit of its own on how far back you can scroll: what a client prints stays until that client clears it. To bound memory, each agent keeps at most 100,000 lines, at about 3 KB a line. A view opens with the last 1,000 lines and loads the older ones when you scroll to their top.
+
+Press and slide to select text. Releasing the button copies it to the clipboard, because your terminal's own copy shortcut can't see this selection. A double press selects a word and a triple press a line. Typing or a plain click removes the selection, and so does a client that clears its history or opens a full-screen program. Copying uses `pbcopy` on macOS and `wl-copy`, `xclip` or `xsel` elsewhere. Without one of them the room sends the text to your terminal as OSC 52, which iTerm2, kitty, WezTerm and others accept. To use your terminal's own selection instead, hold its bypass key while you drag: **Fn** in Terminal.app, **Shift** in JetBrains IDEs and most Linux terminals, **Option** in iTerm2.
+
+A client that tracks the mouse itself, such as Codex, receives the wheel and the drag instead and scrolls and selects its own way. A client on its alternate screen has no history to scroll.
+
+Full screen (**F7**) has no history and no selection of its own: the room stays on the host terminal's alternate screen, where most terminals turn the wheel into arrow keys. Press **F7** again to scroll back.
+
+The room trusts what your terminal reports: each wheel report scrolls three lines, in any terminal. Some terminals also send arrow keys for a wheel turn. The room keeps arrow keys that arrive within 50 ms of a wheel report away from the client's prompt. A terminal that reports the wheel incorrectly scrolls incorrectly, as it does in any full-screen program that uses the mouse. JetBrains terminals before 2025.3 do so for a trackpad swipe on macOS: a movement of less than a line reads as wheel up, so a swipe can move unevenly or the wrong way. Version 2025.3 fixes this in the terminal.
 
 ### Detach or stop
 
