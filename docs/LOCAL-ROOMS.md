@@ -95,6 +95,10 @@ To return to the dashboard, click the back arrow beside the project and room nam
 
 In full screen (**F7**) or with only one interactive agent, **Ctrl+S** and **Ctrl+A** go directly to the client. **Ctrl+G** still returns to the dashboard.
 
+In Claude Code and Codex, **Ctrl+S**, **Ctrl+A** or **Ctrl+]** pressed within three seconds after **Ctrl+X** also goes to the client, so a native chord such as **Ctrl+X Ctrl+S** in Claude Code works beside the sidebar. Three seconds is how long Claude Code waits for the second key. **Ctrl+G**, **Ctrl+Q** and **F7** keep their room function.
+
+Over an agent's terminal the mouse wheel scrolls up to 1,000 lines of its output, including what it printed before you opened it. Typing returns to the prompt. A client that tracks the mouse itself receives the wheel instead, and a client on its alternate screen has no history to scroll. Full screen has no history: the room stays on the host terminal's alternate screen, where most terminals turn the wheel into arrow keys. Press **F7** again to scroll back.
+
 ### Detach or stop
 
 **Q Detach** exits the dashboard and leaves all agents running. From inside an agent, press **Ctrl+G** first. Return with `abg start --room potato`, or use `abg attach --room potato` to connect without starting missing clients. To start without opening the dashboard, use `abg start --room potato --detach`. A detached launch or a launch without a terminal returns JSON.

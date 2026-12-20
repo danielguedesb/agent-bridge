@@ -1377,6 +1377,37 @@ if (id === "claude") {
     }
   }, 15000);
 
+  test("a pane viewer gets the history that a full-screen viewer leaves out", async () => {
+    stubInteractiveClients('for i in $(seq 1 60); do echo "line-$i-end"; done');
+    await command("start", "agy", "--detach");
+    const session = sessions(listWorkspaces(root)[0].dir)[0];
+    const screen = async (history?: boolean) => {
+      let output = "";
+      const socket = attach(session, bytes => { output += bytes; }, () => {}, 90, 25, history);
+      try {
+        await waitFor(() => output.includes("ready-agy"), "terminal screen");
+        return output;
+      } finally { socket.destroy(); }
+    };
+    // A detached start already runs the first client. Let it finish printing,
+    // so that every viewer below gets its lines from a snapshot.
+    await waitFor(() => existsSync(join(dir, "agy.starts")), "client output");
+    await screen();
+    const fullScreen = await screen();
+    expect(fullScreen).toContain("line-60-end");
+    expect(fullScreen).not.toContain("line-30-end");
+    const history = await screen(true);
+    const pane = new Terminal({ cols: 90, rows: 25, allowProposedApi: true, scrollback: 1000 });
+    try {
+      await new Promise<void>(done => pane.write(history, done));
+      const lines = Array.from({ length: pane.buffer.active.length }, (_, y) => pane.buffer.active.getLine(y)!.translateToString(true));
+      expect(lines.filter(line => /^line-\d+-end$/.test(line))).toEqual(Array.from({ length: 60 }, (_, i) => `line-${i + 1}-end`));
+      // The view opens on the prompt, with the history above it.
+      expect(pane.buffer.active.viewportY).toBe(pane.buffer.active.baseY);
+      expect(pane.buffer.active.baseY).toBeGreaterThan(30);
+    } finally { pane.dispose(); }
+  }, 15000);
+
   test("opening an unassigned client gives a plain shell and stopping its unopened peer never launches it", async () => {
     stubInteractiveClients();
     await command("start", "probe", "agy", "agy", "--detach");

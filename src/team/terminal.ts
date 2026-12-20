@@ -129,7 +129,8 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
       viewer = socket;
       forward = attachOutput(screen, socket, () => {
         if (tty.closed || viewer !== socket) return;
-        return snapshot.serialize({ scrollback: 0 })
+        // Only a viewer that keeps its own scrollback asks for the history.
+        return snapshot.serialize(detail === "history" ? undefined : { scrollback: 0 })
           + (display.cursorVisible ? "" : "\x1b[?25l")
           + (display.sgrMouse ? "\x1b[?1006h" : "");
       });
@@ -303,12 +304,13 @@ export async function runTerminal() {
       socket.pause();
       socket.off("data", handshake);
       if (i + 1 < data.length) socket.unshift(data.subarray(i + 1));
-      const [op, cols, rows] = header.split(" ");
+      // "open COLS ROWS [history]", "resize COLS ROWS", "inbox [turn]" or "stop".
+      const [op, cols, rows, option] = header.split(" ");
       if (op === "stop") {
         waiting.add(socket);
         stop();
       } else {
-        child.connect(socket, op, Number(cols), Number(rows), cols);
+        child.connect(socket, op, Number(cols), Number(rows), option ?? cols);
       }
     }
     socket.on("data", handshake);

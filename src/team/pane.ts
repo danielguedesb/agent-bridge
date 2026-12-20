@@ -90,6 +90,13 @@ export class Pane {
     this.paint();
   }
 
+  /** Typing returns to the prompt, as in a native terminal. */
+  follow() {
+    if (this.disposed || this.screen.buffer.active.viewportY === this.screen.buffer.active.baseY) return;
+    this.screen.scrollToBottom();
+    this.paint();
+  }
+
   dispose() {
     this.disposed = true;
     this.screen.dispose();

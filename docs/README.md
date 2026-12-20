@@ -33,5 +33,6 @@ These notes summarize the original design discussions and incident reports. The 
 - [Why plugin bundles are committed](adr-bundle-in-git.md)
 - [Docker acceptance plan](test-plans/13-acceptance.md) and [recorded results](test-plans/13-acceptance-results.md)
 - [Room delivery test plan](test-plans/14-room-delivery.md)
+- [Room terminal input test plan](test-plans/15-room-terminal-input.md)
 - [Three-machine verification](10-deployment.md#verify-three-machines)
 - [Recording the demo](demo/RECORDING.md)

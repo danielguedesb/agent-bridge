@@ -10,6 +10,12 @@ export const restore = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\
 const click = "\x1b[?1000h\x1b[?1006h";
 const pasteStart = "\x1b[200~";
 const pasteEnd = "\x1b[201~";
+const mouseReport = /\x1b\[<(\d+);(\d+);(\d+)([mM])/g;
+const focusReport = /\x1b\[[IO]/g;
+const wheelReport = /\x1b\[<6[45];\d+;\d+M$/;
+// Ctrl+X starts a native chord in these clients. In agy it cuts the selection.
+const chordClients = ["claude", "codex"];
+const wheelArrows = /(\x1b\[<64;\d+;\d+M)(?:\x1b[\[O]A)+|(\x1b\[<65;\d+;\d+M)(?:\x1b[\[O]B)+/g;
 
 // A viewer is disposable. Each terminal's PTY and scroll state live in its
 // owner process and continue running when another client receives input.
@@ -22,6 +28,9 @@ export class RoomTerminal {
   private zoom = false;
   private pasting = false;
   private pastePrefix = "";
+  private chordUntil = 0;
+  private wheel = "";
+  private wheelUntil = 0;
   private session!: Session;
 
   constructor(private room: RoomView, session: Session, private back: (pending?: Buffer) => void,
@@ -47,13 +56,15 @@ export class RoomTerminal {
     this.session = session;
     const { cols, rows } = this.measure();
     stdout.write(restore + clear);
+    // A pane scrolls its own copy of the history. The host's alternate
+    // screen keeps none, so a full-screen view asks only for the screen.
     const socket = attach(session, bytes => {
       if (this.socket !== socket) return;
       if (this.pane) this.pane.feed(bytes);
       else stdout.write(bytes);
     }, () => {
       if (this.socket === socket) this.back();
-    }, cols, rows);
+    }, cols, rows, !this.zoom);
     this.socket = socket;
     if (this.zoom) return;
     this.pane = new Pane(cols, rows, this.left, frame => {
@@ -149,6 +160,8 @@ export class RoomTerminal {
       offset = index + marker.length;
       const start = this.pasting ? from : Math.max(0, index - prior);
       if (start > from) this.keys(bytes.subarray(from, start));
+      this.chordUntil = 0;
+      this.wheel = "";
       this.socket?.write(bytes.subarray(start, offset - prior));
       this.pasting = !this.pasting;
       from = offset - prior;
@@ -160,8 +173,35 @@ export class RoomTerminal {
     else this.keys(bytes.subarray(from));
   }
 
+  // IntelliJ's classic terminal follows each wheel report in the alternate
+  // screen with arrow keys for the same turn, often in a later read. The
+  // report already scrolled, so keep those keys from the client's prompt.
+  private withoutWheelArrows(key: string, now: number) {
+    const last = now < this.wheelUntil ? this.wheel : "";
+    const kept = (last + key).replace(wheelArrows, "$1$2").slice(last.length);
+    // Only a report starts the wait. Its arrows follow within milliseconds,
+    // and a key that the operator holds must get through once it has passed.
+    const report = kept.match(wheelReport)?.[0];
+    if (report) this.wheelUntil = now + 50;
+    if (report || kept) this.wheel = report ?? "";
+    return kept;
+  }
+
   private keys(bytes: Buffer) {
-    const key = bytes.toString("latin1");
+    const now = performance.now();
+    const key = this.withoutWheelArrows(bytes.toString("latin1"), now);
+    if (key.length < bytes.length) bytes = Buffer.from(key, "latin1");
+    if (!key) return;
+    // A lone Ctrl+X starts a native chord such as Claude Code's Ctrl+X Ctrl+S,
+    // and Claude Code waits three seconds for the second key. The read with
+    // that key belongs to the client. Mouse and focus reports aren't
+    // keystrokes. As below, a report is expected whole within one read.
+    const typed = key.replace(mouseReport, "").replace(focusReport, "");
+    const chord = typed !== "" && now < this.chordUntil;
+    if (typed) {
+      const client = this.room.units.find(unit => unit.id === this.selected)?.client ?? "";
+      this.chordUntil = !chord && typed === "\x18" && chordClients.includes(client) ? now + 3000 : 0;
+    }
     if (key === "\x11\x11") return this.socket?.write("\x11");
     if (key === "\x11") return this.openCloseMenu();
     if (key === "\x07\x07") return this.socket?.write("\x07");
@@ -174,22 +214,28 @@ export class RoomTerminal {
     if (this.pane) {
       // Ctrl+S or Ctrl+] advances, Ctrl+A goes back. Fold key repeat into
       // one switch. Never redirect a buffer containing ordinary client input.
-      if (/^[\x13\x1d\x01]+$/.test(key)) {
+      if (!chord && /^[\x13\x1d\x01]+$/.test(key)) {
         let steps = 0;
         for (const byte of bytes) steps += byte === 1 ? -1 : 1;
         if (this.cycle(steps)) return;
       }
       // A press, release and further keyboard bytes can share one read.
       let offset = 0;
-      for (const match of key.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([mM])/g)) {
-        if (match.index > offset) this.socket?.write(bytes.subarray(offset, match.index));
+      for (const match of key.matchAll(mouseReport)) {
+        if (match.index > offset) this.send(bytes.subarray(offset, match.index));
         // A back press ends this view. Consume its release in the same read.
         if (this.mouse(Number(match[1]), Number(match[2]), Number(match[3]), match[4] === "m")) return;
         offset = match.index + match[0].length;
       }
       if (offset) bytes = bytes.subarray(offset);
     }
-    if (bytes.length) this.socket?.write(bytes);
+    if (bytes.length) this.send(bytes);
+  }
+
+  // Typing returns a scrolled pane to the prompt, as in a native terminal.
+  private send(bytes: Buffer) {
+    if (bytes.toString("latin1").replace(focusReport, "")) this.pane?.follow();
+    this.socket?.write(bytes);
   }
 
   dispose() {
@@ -201,5 +247,7 @@ export class RoomTerminal {
     this.tracking = "";
     this.pasting = false;
     this.pastePrefix = "";
+    this.chordUntil = 0;
+    this.wheel = "";
   }
 }

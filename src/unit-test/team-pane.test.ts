@@ -121,6 +121,13 @@ describe("dashboard terminal pane", () => {
     expect(row(0)).toBe("one");
     expect(frames.at(-1)).toEndWith("\x1b[?25l");
     await render(() => pane.scroll(1));
+    await render(() => pane.scroll(-1));
+    await render(() => pane.follow());
+    expect(row(0)).toBe("two");
+    expect(frames.at(-1)).toEndWith("\x1b[?25h");
+    const settled = frames.length;
+    pane.follow();
+    expect(frames).toHaveLength(settled);
     left = 10;
     outer.resize(left + 20, 4);
     outer.write("\x1b[1;9H  \x1b[2;9H  \x1b[3;9H  ");
