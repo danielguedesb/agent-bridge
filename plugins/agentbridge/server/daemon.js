@@ -1207,6 +1207,7 @@ var init_pair_resolver = __esm(() => {
 // src/team/workspace.ts
 var exports_workspace = {};
 __export(exports_workspace, {
+  strayIdentity: () => strayIdentity,
   setRoomsClosed: () => setRoomsClosed,
   roomName: () => roomName,
   reopenWorkspace: () => reopenWorkspace,
@@ -1226,7 +1227,7 @@ __export(exports_workspace, {
 });
 import { spawnSync } from "child_process";
 import { closeSync as closeSync3, constants, existsSync as existsSync4, lstatSync as lstatSync2, openSync as openSync3, readFileSync as readFileSync5, realpathSync as realpathSync2 } from "fs";
-import { basename as basename2, dirname as dirname2, join as join4, relative, resolve as resolve2, sep as sep2 } from "path";
+import { basename as basename2, dirname as dirname2, isAbsolute, join as join4, relative, resolve as resolve2, sep as sep2 } from "path";
 function gitOutput(cwd, ...args) {
   const env = { ...process.env };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"]) {
@@ -1308,6 +1309,40 @@ function checkoutRoot(room) {
   } catch {
     return room.cwd;
   }
+}
+function strayIdentity(dir, session, cwd) {
+  const real = (path) => {
+    try {
+      return realpathSync2(path);
+    } catch {
+      return resolve2(path);
+    }
+  };
+  const inside = (root2, path) => {
+    const below = relative(root2, path);
+    return !isAbsolute(below) && below !== ".." && !below.startsWith(".." + sep2);
+  };
+  let root;
+  let here;
+  try {
+    const room = JSON.parse(readFileSync5(join4(dir, FILE), "utf8"));
+    if (typeof room.cwd !== "string" || typeof room.project !== "string")
+      return;
+    root = real(checkoutRoot(room));
+    here = real(cwd ?? process.cwd());
+  } catch {
+    return;
+  }
+  if (inside(root, here))
+    return;
+  if (isConversationId(session)) {
+    try {
+      const { socket } = JSON.parse(readFileSync5(join4(dir, "terminals", session + ".json"), "utf8"));
+      if (typeof socket === "string" && inside(real(dirname2(socket)), here))
+        return;
+    } catch {}
+  }
+  return `This session inherited the identity of the room in ${root} but runs in ${here}. ` + "It is not a member of that room, so team tools are off. Work independently. " + "Only the operator can add this session to a room, with 'abg start' or 'abg run <client>'.";
 }
 function currentBranch(cwd) {
   return symbolicRef(cwd, "HEAD")?.replace(/^refs\/heads\//, "") ?? null;
@@ -1684,10 +1719,10 @@ function defineNumber(value, fallback) {
 }
 var BUILD_INFO = Object.freeze({
   version: defineString("0.1.31", "0.0.0-source"),
-  commit: defineString("9e843ef", "source"),
+  commit: defineString("bd98146", "source"),
   bundle: defineBundle("plugin"),
   contractVersion: defineNumber(1, CONTRACT_VERSION),
-  codeHash: defineString("7d67dafca5cc", "source")
+  codeHash: defineString("8ce6d6341f0f", "source")
 });
 function daemonStatusBuildInfo() {
   return { ...BUILD_INFO };

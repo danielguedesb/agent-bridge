@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { atomicWriteJson } from "../atomic-json";
 import { AGENTS_MD_SECTION, CLAUDE_MD_SECTION, MARKER_ID } from "../collaboration-content";
 import { upsertMarkedSection } from "../marker-section";
@@ -10,7 +10,7 @@ import {
   type PairEntry,
 } from "../pair-registry";
 import { findPairForFlag } from "../pair-resolver";
-import { TeamStore } from "./store";
+import { isConversationId, TeamStore } from "./store";
 
 export type Workspace = {
   project: string;
@@ -117,6 +117,47 @@ export function checkoutRoot(room: Workspace) {
   // The state directory can have an alias such as /tmp on macOS. Match the
   // canonical path Git reports for a second room launched inside this tree.
   try { return realpathSync(room.cwd); } catch { return room.cwd; }
+}
+
+/**
+ * A unit's identity travels in its environment, which every later process
+ * inherits. That includes a client's background service, which goes on to
+ * start sessions for other projects. Honor an identity only inside its room's
+ * checkout. A team server passes its session, because a client may run it
+ * from the unit's launch folder. Returns why this process is not a member,
+ * or nothing.
+ */
+export function strayIdentity(dir: string, session?: string, cwd?: string) {
+  const real = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
+  const inside = (root: string, path: string) => {
+    const below = relative(root, path);
+    return !isAbsolute(below) && below !== ".." && !below.startsWith(".." + sep);
+  };
+  let root: string;
+  let here: string;
+  try {
+    const room: Workspace = JSON.parse(readFileSync(join(dir, FILE), "utf8"));
+    if (typeof room.cwd !== "string" || typeof room.project !== "string") return;
+    root = real(checkoutRoot(room));
+    here = real(cwd ?? process.cwd());
+  } catch {
+    // A manual or classic state directory records no checkout to compare with.
+    // Neither does a record that this build cannot read: another build may
+    // have written it, and its units must keep working.
+    return;
+  }
+  if (inside(root, here)) return;
+  if (isConversationId(session)) {
+    try {
+      // A client can run the team server from the folder in which the unit's
+      // terminal staged it, outside the checkout.
+      const { socket } = JSON.parse(readFileSync(join(dir, "terminals", session + ".json"), "utf8"));
+      if (typeof socket === "string" && inside(real(dirname(socket)), here)) return;
+    } catch { /* No terminal of this room owns the session. */ }
+  }
+  return `This session inherited the identity of the room in ${root} but runs in ${here}. `
+    + "It is not a member of that room, so team tools are off. Work independently. "
+    + "Only the operator can add this session to a room, with 'abg start' or 'abg run <client>'.";
 }
 
 export function currentBranch(cwd: string) {

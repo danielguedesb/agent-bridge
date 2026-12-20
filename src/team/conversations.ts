@@ -7,6 +7,7 @@ import { encodeClaudeProjectDir } from "../claude-session";
 import { findCodexRolloutFile } from "../thread-state";
 import { assignmentPrompt, clientArgs, DIR, SESSION, type Room } from "./clients";
 import { isConversationId, TeamStore } from "./store";
+import { strayIdentity } from "./workspace";
 
 function saved(path: string) {
   try {
@@ -111,7 +112,7 @@ export async function claudeInbox() {
 export async function nativeSessionUpdate(client: "claude" | "agy") {
   const session = process.env[SESSION];
   const dir = process.env[DIR];
-  if (!session || !dir) return;
+  if (!session || !dir || strayIdentity(dir)) return;
   // Do not log, forward or store the hook input. It can contain private
   // account and workspace information in addition to the conversation ID.
   let title = "Antigravity";

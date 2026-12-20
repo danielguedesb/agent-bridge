@@ -3,10 +3,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { TEAM_INSTRUCTIONS, TEAM_TOOLS, TeamTools } from "./tools";
 
-export async function serveTeam(tools: TeamTools, onClose: () => void, onCodexSession?: (id: unknown) => void) {
+export async function serveTeam(tools: Pick<TeamTools, "call">, onClose: () => void,
+    onCodexSession?: (id: unknown) => void, instructions = TEAM_INSTRUCTIONS) {
   const server = new Server(
     { name: "agentbridge-team", version: "1.0.0" },
-    { capabilities: { tools: {} }, instructions: TEAM_INSTRUCTIONS },
+    { capabilities: { tools: {} }, instructions },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TEAM_TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {

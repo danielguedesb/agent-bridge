@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -263,6 +264,68 @@ exec sleep 30
     const deleted = join(state, "removed");
     expect(() => run(["team", "mcp"], { [DIR]: deleted, [SESSION]: "stale" })).toThrow("session ended");
     expect(existsSync(deleted)).toBe(false);
+  });
+
+  test("an identity that a process inherited outside its room is refused and changes nothing", () => {
+    run(["--pair", "fix", "team", "goal", "Fix checkout"]);
+    const dir = planWorkspace(state, cwd, "fix").dir;
+    const project = cwd;
+    const other = join(root, "other-project");
+    mkdirSync(other);
+    mkdirSync(join(project, "pkg", "deep"), { recursive: true });
+    const store = new TeamStore(dir);
+    try {
+      const driver = store.join("claude");
+      const peer = store.join("codex");
+      store.claim(driver.session);
+      store.send(peer.session, driver.id, "tests passed");
+      const slot = randomUUID();
+      store.bindConversation(driver.session, slot, project);
+      const identity = { [DIR]: dir, [SESSION]: driver.session };
+      const before = JSON.stringify(store.status());
+      // A background service that the room's client started carries the
+      // identity into a session for another project.
+      cwd = other;
+      for (const args of [
+        ["team"], ["team", "inbox"], ["team", "send", peer.id, "work for the other project"], ["team", "update", "Elsewhere"],
+        ["team", "capabilities", "anything"], ["team", "assign", peer.id, "worker", "Other work", "src"],
+        ["team", "handoff", peer.id, "Take over"], ["team", "claim"], ["team", "goal", "Other goal"],
+      ]) {
+        const result = invoke(args, identity);
+        expect(result.status).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain(`inherited the identity of the room in ${project} but runs in ${other}.`);
+        expect(result.stderr).toContain("It is not a member of that room, so team tools are off.");
+      }
+      const hook = (stdin: object) => spawnSync(process.execPath, [join(import.meta.dir, "..", "cli.ts"), "__claude_session"], {
+        cwd, env: { ...env, ...identity }, encoding: "utf8", timeout: 5000, input: JSON.stringify(stdin),
+      });
+      const foreign = randomUUID();
+      expect(hook({ hook_event_name: "SessionStart", session_id: foreign }).status).toBe(0);
+      expect(store.bindConversation(driver.session, slot, project)).toBeNull();
+      // The folder in which a unit's terminal stages a server is for that server only.
+      mkdirSync(join(root, "launch", "client"), { recursive: true });
+      mkdirSync(join(dir, "terminals"), { recursive: true });
+      writeFileSync(join(dir, "terminals", driver.session + ".json"), JSON.stringify({ id: driver.id, socket: join(root, "launch", "pty") }));
+      cwd = join(root, "launch", "client");
+      const staged = invoke(["team", "inbox"], identity);
+      expect(staged.status).toBe(1);
+      expect(staged.stderr).toContain(`but runs in ${cwd}.`);
+      expect(hook({ hook_event_name: "SessionStart", session_id: foreign }).status).toBe(0);
+      expect(store.bindConversation(driver.session, slot, project)).toBeNull();
+      expect(JSON.stringify(store.status())).toBe(before);
+      expect(store.status(peer.session).units.map(unit => unit.unread)).toEqual([1, 0]);
+      // The same identity holds anywhere in the room's checkout.
+      cwd = join(project, "pkg", "deep");
+      const own = randomUUID();
+      expect(hook({ hook_event_name: "SessionStart", session_id: own }).status).toBe(0);
+      expect(store.bindConversation(driver.session, slot, project)).toBe(own);
+      expect(run(["team"], identity).self).toBe(driver.id);
+      expect(run(["team", "inbox"], identity)).toMatchObject([{ sender: peer.id, text: "tests passed" }]);
+    } finally {
+      cwd = project;
+      store.close();
+    }
   });
 
   test.skipIf(process.platform === "win32")("agy uses the checkout's bridge, explicit kickoff only, and the selected workspace", () => {

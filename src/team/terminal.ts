@@ -340,14 +340,19 @@ export async function runTerminal() {
     const defer = spec.defer && !chat.resume;
     if (spec.kickoff === "driver") store.claim(unit.session);
     await new Promise<void>((ready, fail) => server.once("error", fail).listen(record.socket, ready));
+    // Publish before the client starts. A team server that the client runs
+    // from this unit's launch folder looks for the record at once.
+    mkdirSync(join(spec.dir, "terminals"), { recursive: true, mode: 0o700 });
+    atomicWriteJson(file, record, { mode: 0o600 });
     child = spec.mode === "background"
       ? background(spec, room, finish, chat, store, unit.session)
       : defer ? onFirstUse(spec, room, finish, chat, store, unit.session)
       : interactive(spec, room, finish, chat, store, unit.session);
     process.on("SIGTERM", stop);
     process.on("SIGINT", stop);
-    mkdirSync(join(spec.dir, "terminals"), { recursive: true, mode: 0o700 });
-    atomicWriteJson(file, record, { mode: 0o600 });
+    // A client that started at once has reported its process ID. Reminders
+    // depend on it, so a failed write fails the launch.
+    if (record.clientPid) atomicWriteJson(file, record, { mode: 0o600 });
     published = true;
     // A native CLI can reject a flag or fail to start just after exec.
     // Avoid acknowledging a terminal that has already gone away.

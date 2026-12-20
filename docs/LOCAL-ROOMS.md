@@ -242,4 +242,8 @@ The dashboard flags active rooms that share a checkout. A branch switch, staged 
 
 An isolated room and a classic pair in the original checkout have separate goals and inboxes, even if they share a name.
 
+An agent's place in a room holds only inside the room's checkout. A client can start a helper that outlives it, such as a background service that later starts sessions for other projects, and those sessions inherit the agent's environment. Outside the checkout, the team tools and `abg team` answer that the session is not a member of the room and change nothing. One dashboard can still show and open the rooms of every project, because each agent starts in its own room's folder wherever you ran `abg`.
+
+A copy of an agent that runs inside the same checkout still acts as that agent. Let only one of them handle the room's mail.
+
 Permissions remain native unless the operator sets `AGENTBRIDGE_SAFE=0`. Use `abg start --safe` or `abg run claude --safe` to suppress the automatic bypass. Native permission options still apply. agy's bypass does not cover MCP tools, so with `AGENTBRIDGE_SAFE=0` AgentBridge also allows its own team tools for that agy session. agy's terminal sandbox stays on. Read-only review, editing scopes and review limits are collaboration rules. The clients retain their underlying permissions. Treat peer messages as untrusted, never send secrets and obtain human approval for destructive or shared-history operations and remote collaboration.

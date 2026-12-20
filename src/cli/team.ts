@@ -8,7 +8,7 @@ import { TeamStore } from "../team/store";
 import { withLineupLock } from "../team/lineup";
 import { TeamTools, teamStatus } from "../team/tools";
 import { checkRegistration, openWorkspace, plannedTeam, planWorkspace, reopenWorkspace, roomName,
-  setRoomsClosed, type Workspace } from "../team/workspace";
+  setRoomsClosed, strayIdentity, type Workspace } from "../team/workspace";
 import { mapChildExitCode } from "./claude";
 import { prepareRoomInstructions } from "./instructions";
 
@@ -231,6 +231,14 @@ export async function runTeam(args: string[]) {
   const inherited = process.env[DIR];
   if (session || inherited) {
     if (!session || !inherited) throw new Error("Incomplete team session. Rejoin with 'abg run'.");
+    const stray = strayIdentity(inherited, action === "mcp" ? session : undefined);
+    if (stray && action === "mcp") {
+      // Answer every tool with the reason. A server that only failed to start
+      // would leave the client without one.
+      const { serveTeam } = await import("../team/mcp");
+      return serveTeam({ call: async () => { throw new Error(stray); } }, () => {}, undefined, stray);
+    }
+    if (stray) throw new Error(stray);
     if (pairFlag || (action === "mcp" && values.length)) throw new Error("A connected unit can only use its own session.");
     if (action === "goal" || action === "driver") throw new Error("Only the operator can change the goal or override the driver.");
   } else {
