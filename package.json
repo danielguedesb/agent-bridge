@@ -1,7 +1,7 @@
 {
   "name": "@danielguedesb/agentbridge",
   "private": true,
-  "version": "0.1.31",
+  "version": "0.2.0",
   "description": "Run coding agents together in local terminal rooms with shared goals, optional Git worktrees and MCP or CLI messaging",
   "type": "module",
   "packageManager": "bun@1.3.11",

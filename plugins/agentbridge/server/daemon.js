@@ -1786,11 +1786,11 @@ function defineNumber(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 var BUILD_INFO = Object.freeze({
-  version: defineString("0.1.31", "0.0.0-source"),
+  version: defineString("0.2.0", "0.0.0-source"),
   commit: defineString("6eb2c3e", "source"),
   bundle: defineBundle("plugin"),
   contractVersion: defineNumber(1, CONTRACT_VERSION),
-  codeHash: defineString("f6824288d7dc", "source")
+  codeHash: defineString("4eb8e83dd23e", "source")
 });
 function daemonStatusBuildInfo() {
   return { ...BUILD_INFO };
