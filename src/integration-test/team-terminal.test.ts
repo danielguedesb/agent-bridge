@@ -1035,22 +1035,22 @@ fi
     expect(new Set(records.map(s => s.socket)).size).toBe(2);
 
     let output = "";
+    const decoder = new TextDecoder();
     const view = Bun.spawn([process.execPath, cli, "attach"], {
       cwd: dir, env,
-      terminal: { cols: 96, rows: 32, data(_, bytes) { output += Buffer.from(bytes).toString(); } },
+      terminal: { cols: 96, rows: 32, data(_, bytes) { output += decoder.decode(bytes, { stream: true }); } },
     });
     const tty = view.terminal!;
-    async function key(characters: string, marker: string) {
+    /** A screen can arrive in pieces. Name every part of it that the test needs. */
+    async function key(characters: string, ...parts: string[]) {
       output = "";
       tty.write(characters);
-      await waitFor(() => Bun.stripANSI(output).includes(marker), marker);
+      await waitFor(() => parts.every(part => Bun.stripANSI(output).includes(part)), parts.join(", "));
     }
     try {
       await waitFor(() => output.includes("AgentBridge"), "dashboard");
-      await key("\r", "ready-probe");
-      expect(output).toContain("/ main");
-      expect(output).toContain("probe-2");
-      expect(output).toContain("38;2;" + palette.accent);
+      await key("\r", "ready-probe", "/ main", "probe-2");
+      await waitFor(() => output.includes("38;2;" + palette.accent), "accent color");
       await key("alpha\r", "unit=probe input=alpha size=32 80");
       tty.resize(88, 25);
       await Bun.sleep(200);
@@ -1064,11 +1064,8 @@ fi
       await key("\x1b[18~", "ready-probe-2");
       await key("raw\r", "unit=probe-2 input=raw size=25 88");
       await key("\x1b[18~", "unit=probe-2 input=raw");
-      await key("\x07", "AgentBridge");
-      expect(Bun.stripANSI(output)).toContain("▌○ probe-2");
-      await key("?", "Ctrl+G");
-      expect(output).toContain("Ctrl+S");
-      expect(output).toContain("Ctrl+A");
+      await key("\x07", "AgentBridge", "▌○ probe-2");
+      await key("?", "Ctrl+G", "Ctrl+S", "Ctrl+A");
       await key("\x1b", "AgentBridge");
       await key("\x07", "unit=probe-2 input=gamma");
       await key("delta\r", "unit=probe-2 input=bell-delta");
