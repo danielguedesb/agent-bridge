@@ -126,7 +126,7 @@ next="Master and $tag pushed. Check gh release view $tag --repo $repo for a part
 next="$tag is live. Check the latest download and retry install.sh in an empty HOME. Expect agentbridge $tag. Do not rerun the version bump."
 mkdir "$out/home"
 clean=(env -i HOME="$out/home" PATH="$PATH")
-"${clean[@]}" sh install.sh
+"${clean[@]}" sh install.sh >/dev/null # Its advice is for people who install.
 actual=$("${clean[@]}" "$out/home/.bun/bin/abg" --version)
 [[ "$actual" == "agentbridge $tag" ]] || fail "Fresh install reported '$actual'."
 echo "Verified $actual from the latest GitHub release."

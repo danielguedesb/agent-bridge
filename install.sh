@@ -58,6 +58,7 @@ main() {
   [ "$runs" = "agentbridge v$version" ] || fail "AgentBridge $version was installed, but $bin/abg --version says:" "$runs"
 
   found=$(PATH=$user_path && command -v abg || :)
+  if [ "$found" -ef "${AGENTBRIDGE_CLI-}" ]; then found=$bin/abg; fi # The room's own, inside a room.
   if [ -z "$found" ] && [ -n "$in_profile" ]; then
     echo "Done. Open a new terminal, go to a project and run: abg start"
   elif [ -z "$found" ]; then

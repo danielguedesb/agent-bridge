@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { VERSION } from "../project";
@@ -150,7 +150,7 @@ exec "${process.execPath}" "$@"
 
   test("says what to do when the shell finds no abg or another one", async () => {
     state.latest = "1.1.0";
-    const { home, install } = newHome();
+    const { home, run, install } = newHome();
     const unseen = await install(`${home}/runtime:/usr/bin:/bin`);
     expect(unseen.code).toBe(0);
     expect(unseen.output).toContain(`  export PATH="${home}/.bun/bin:$PATH"\n`);
@@ -159,6 +159,12 @@ exec "${process.execPath}" "$@"
     const hidden = await install(`${home}/npm:${home}/.bun/bin:${home}/runtime:/usr/bin:/bin`);
     expect(hidden.code).toBe(0);
     expect(hidden.output).toContain(`your shell still finds another abg first: ${home}/npm/abg\n`);
+
+    // A room puts a link to the copy that it runs in front. That one has to stay.
+    mkdirSync(join(home, "room"));
+    symlinkSync(join(home, "npm/abg"), join(home, "room/abg"));
+    const inRoom = await run(["env", `AGENTBRIDGE_CLI=${home}/npm/abg`, ...INSTALL], `${home}/room:${home}/.bun/bin:${home}/runtime:/usr/bin:/bin`);
+    expect(inRoom).toEqual({ code: 0, output: "Installing AgentBridge 1.1.0...\nDone. Agents that are running keep the old version until you restart them.\n" });
   });
 
   test("fails with a reason and keeps the version that works", async () => {
