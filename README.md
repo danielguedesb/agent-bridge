@@ -1,57 +1,150 @@
 # AgentBridge
 
-Run **Claude Code, Codex, Google Antigravity** or several copies of the same client in one terminal. Each keeps its native interface, tools, permissions and subagents. A room gives them one goal, a shared folder and a way to ask each other for help.
+Run **Claude Code, Codex, Google Antigravity** or several copies of the same client as one team in one terminal. Each keeps its own interface, tools and permissions. A room gives them one objective, one folder and a way to ask each other for help. You talk to one agent, and it brings in the others.
 
-<img src="assets/readme-demo.gif" alt="Claude Code plans a room recap CLI, Codex builds the parser and Antigravity writes the Markdown and JSON renderers" width="100%">
+**[Install it](#quick-install)**, then run `abg start` in your project.
 
-*A live session replayed in the current UI. Codex validates input, Antigravity renders reports and Claude Code integrates the CLI. [How we recorded it](docs/demo/RECORDING.md).*
+<img src="assets/readme-demo.gif" alt="A room with Claude Code, Codex and Antigravity. The user asks Claude Code to fix ticket SHOP-212. Codex reads the ticket for it, Antigravity changes the receipt, Claude Code changes the prices, Codex reviews, and Claude Code reports the result." width="100%">
+
+*A real session, shortened to 37 seconds. [How we recorded it](docs/demo/RECORDING.md).*
+
+## Quick install
+
+You need macOS or Linux, Git, [Bun](https://bun.sh) 1.3.11 or newer, and at least one of `claude`, `codex` or `agy`, signed in.
+
+```bash
+git clone https://github.com/danielguedesb/agent-bridge ~/.agent-bridge &&
+cd ~/.agent-bridge &&
+bun install --frozen-lockfile --ignore-scripts &&
+bun run build:cli &&
+bun link &&
+abg --version
+```
+
+If your shell can't find `abg`, add Bun's folder to your `PATH`: `export PATH="$HOME/.bun/bin:$PATH"`.
+
+Don't install it from npm. The package `@raysonmeng/agentbridge` is the original project and has no rooms.
+
+**Or let your coding agent do it.** Paste this:
+
+> Install AgentBridge for me. Follow "Quick install" and "For coding agents" in https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/README.md
 
 ## Quick start
 
-On macOS or Linux, install [Bun](https://bun.sh) 1.3.11 or newer and sign in to the clients you want to use. From this checkout, build the CLI and set an alias for your current shell.
-
 ```bash
-bun install --frozen-lockfile --ignore-scripts
-bun run build:cli
-alias abg="$PWD/dist/cli.js"
+cd /path/to/your-project && abg start
 ```
 
-In your project, run **`abg start`**. The first launch opens the `main` room with whichever of `claude`, `codex` and `agy` are installed. Press **Enter** and describe the task to the first client.
+1. The first launch opens a room called `main` with every client it finds among `claude`, `codex` and `agy`. The first one starts right away, the others when they get work or when you open them. A client may ask once whether you trust the folder.
+2. Press **Enter** to open the first agent and give it a task, for example: *Fix the flaky checkout test. Split the work with the team and have it reviewed.*
+3. That agent leads. It assigns work to its teammates and collects the results.
+4. Press **Ctrl+G** to see everyone at once. If an agent shows **▲ Needs you**, select it with **↑ ↓** and press **Enter** to answer.
+5. Press **Q** on this dashboard to leave. The agents keep working, and `abg start` brings you back.
 
-The demo uses `AGENTBRIDGE_SAFE=0` to request full permissions in a disposable project. Plain `abg start` keeps each client's native permissions.
+## Common commands
 
-## Using a room
+| To do this | Run |
+| --- | --- |
+| Open this project's room, or start it | `abg start` |
+| Choose the team | `abg start claude codex agy agy` |
+| Open another room in this project | `abg start --room review claude codex` |
+| Work in a separate branch and folder | `abg start --room release --worktree` |
+| Start with a goal | `abg start --room tests --goal "Fix the flaky tests" claude codex` |
+| See what a start would do, without doing it | `abg start --room review --plan` |
+| Add one more agent | `abg add --room review agy` |
+| Look at your rooms without starting anything | `abg attach` |
+| Print who does what, as JSON | `abg team --room review` |
+| Stop a room's agents | `abg stop --room review` |
+| List rooms, including closed ones | `abg pairs` |
 
-Press **N** to create a room or **R** to [rename one](docs/LOCAL-ROOMS.md#rename-a-room). Select a room and agent by clicking or using **← →** and **↑ ↓**. Press **Enter** or double-click to open the agent or confirm the lineup for a stopped room. **L** sets an [agent label](docs/LOCAL-ROOMS.md#agent-labels).
+- **Which room:** without `--room`, a command normally uses `main`. Name the room if you have several.
+- **Starting again** adds only the agents that are missing. Each client continues its linked chat if that chat [still exists](docs/LOCAL-ROOMS.md#reopen-a-conversation).
+- **Stopping** keeps the files, the lineup and the goal. Assignments and unread mail of the stopped agents are lost.
 
-Click a sidebar name or press **Ctrl+S** for the next agent and **Ctrl+A** for the previous one. In full screen (**F7**) or with one interactive agent, both keys go to the client. Click **←** or press **Ctrl+G** to return to the dashboard.
+### Keys
 
-On the dashboard, **?** shows shortcuts and **X** stops one agent.
+| On the dashboard | What it does |
+| --- | --- |
+| **↑ ↓** and **← →** | Choose an agent and a room. A click works too |
+| **Enter** or a double click | Open the agent, or start it if it is stopped. If all are stopped, choose which to start |
+| **N** / **+** | New room / add an agent |
+| **G** | Set a new objective. This clears assignments and unread mail |
+| **P** | Limit the agent to its own permissions, or lift that limit |
+| **X** | Stop the agent, after you confirm. If it is already stopped, remove it |
+| **C** | Close an agent, a room, a project or everything |
+| **?** / **Q** | All shortcuts / leave and keep the agents running |
 
-- **Q Detach** exits the dashboard and leaves agents running.
-- **C Close…** opens the [close menu](docs/LOCAL-ROOMS.md#close-or-forget). Choose **Agent** to stop one agent, or **Room**, **Project** or **All** to stop managed agents and hide those rooms. The dashboard stays open. **×** in a row opens the same menu.
+| Inside a room | What it does |
+| --- | --- |
+| **Ctrl+G** | Back to the dashboard |
+| **Ctrl+S** / **Ctrl+A** | Next / previous agent |
+| **F7** | Full screen on and off. In full screen, Ctrl+S and Ctrl+A go to the client |
+| **Ctrl+Q** | Close menu |
 
-**Ctrl+Q** opens the same menu from inside an agent. Click **×** beside a room or project to preselect it.
+### Update
 
 ```bash
-abg start --room tests claude codex agy  # Save a new room automatically
-abg add --room tests agy                 # Add agy-2, or press + on the dashboard
-abg start --room tests                   # Reopen the room with all four clients
-abg stop --room tests                    # Stop its processes and keep the work
+cd ~/.agent-bridge && git pull && bun install --frozen-lockfile --ignore-scripts && bun run build:cli
 ```
 
-Run the same `abg start` command after an IDE restart. It reconnects to running clients and adds only missing copies. After a stop or reboot, Claude Code, Codex and agy can [reopen their own saved chats](docs/LOCAL-ROOMS.md#reopen-a-conversation). Other clients start fresh. The room keeps its files, lineup and goal.
+Running agents keep the old version until you restart them.
 
-Give one agent the task. It coordinates workers, requests read-only reviews and collects the results. AgentBridge [wakes the built-in clients](docs/LOCAL-ROOMS.md#when-clients-start) for assignments, replies and follow-ups, even with the dashboard detached. It reminds an agent again if mail stays unread and shows you when delivery is stuck. You still handle native trust and permission prompts.
+## What to ask for
 
-New rooms start in your current directory. Rooms in the same checkout share uncommitted changes and branch switches. For an isolated branch and worktree, run `abg start --room release --worktree`. Existing rooms reopen where you left them.
+Say it to any agent in your own words.
 
-AgentBridge adds [team instructions](docs/LOCAL-ROOMS.md#project-instructions) to `CLAUDE.md` and `AGENTS.md` in the room automatically. Use `--no-instructions` to skip this step.
+| Ask for example | What happens |
+| --- | --- |
+| "Have the team review this change." | Each free teammate reviews on its own. The driver checks every finding and gives you one verdict |
+| "Get proposals from the team for the new cache." | Teammates propose before they see each other's ideas. You get one recommendation and decide |
+| "Catch me up on this room." | What needs you, what is done, what is in progress and what is blocked |
+| "Fix PAY-212." | If only a teammate can read your tickets, the agent asks that teammate for this one |
 
-[Local rooms and other clients](docs/LOCAL-ROOMS.md) · [Classic pair](docs/CLASSIC-PAIR.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+The first three are [room skills](docs/LOCAL-ROOMS.md#room-skills). The last one works because agents [list what they have](docs/LOCAL-ROOMS.md#use-what-a-teammate-has). Connectors and logins stay with the agent that has them.
+
+## Good to know
+
+- **Shared files:** agents in a room work in the same folder, and so do rooms in the same checkout. Use `--worktree` to keep a room's changes apart.
+- **Permissions:** each client keeps its own. `AGENTBRIDGE_SAFE=0 abg start` asks for full access for every Claude Code, Codex and Antigravity agent it starts, except those that you limited with **P** or `--safe`. Some prompts can remain. Use it only in a folder you trust.
+- **Quota:** assignments and replies can start turns, also while you are away. A review by the whole team uses the quota of each agent in it.
+- **Project files:** `abg start` adds an AgentBridge section to `CLAUDE.md` and `AGENTS.md` and keeps it up to date. Use `--no-instructions` to skip this.
+
+## For coding agents
+
+Facts for an LLM that installs, runs or explains AgentBridge.
+
+**Are you in a room already?** If `AGENTBRIDGE_TEAM_SESSION` is set, call `team_status` or run `abg team`. If the answer has `self`, you are that member: use the tools below, read your inbox and don't start other clients. Inside a room, leave out `--room`.
+
+**To install it and open a room for the user:**
+
+1. Remember the user's project folder. Check `command -v abg agentbridge` and whether `~/.agent-bridge` exists. If any of them does, ask before you replace it.
+2. Run "Quick install". Then `abg start --help` must list `--room`. If it doesn't, another version comes first in `PATH`.
+3. Go back to the project folder and run `abg start --plan`. It prints JSON, creates no room and starts no client. Check `cwd`, and tell the user what would start: `clients` is the whole team, `launch` the agents that are missing now.
+4. Ask the user to run `abg start` in their own terminal. The dashboard and the first trust and login prompts need a person. If the user wants you to start it, make sure that `AGENTBRIDGE_SAFE` isn't set to `0`, run `abg start --detach` and tell them to open it with `abg attach`.
+
+**Ask the user first** before each of these:
+
+- `abg stop` and `abg kill` end running work. `abg kill` stops the rooms and classic pairs that belong to the current folder. `abg kill all` stops those of every folder. Clients that you started in their own terminals keep running.
+- `bun run install:global` does the same as `abg kill all` at the end. For an update, use the command under "Update".
+- `AGENTBRIDGE_SAFE=0` asks for full access, so most approval prompts disappear.
+
+**Words:** a *room* has one objective and one folder. An *agent* or *unit* is one client session with an ID such as `codex` or `agy-2`. The *driver* leads and is the only one who assigns work. *Workers* edit the paths they are assigned, and *reviewers* only read.
+
+| Tool | In the shell, inside a room | Use |
+| --- | --- | --- |
+| `team_status` | `abg team` | Goal, driver, agents and what they offer |
+| `team_inbox` | `abg team inbox` | Read your mail. Repeat until it is empty |
+| `team_claim` | `abg team claim "GOAL"` | Lead the task that the user gave you |
+| `team_assign` | `abg team assign codex worker "TASK" src/a.ts` | Give work to a teammate, and start it if needed |
+| `team_send` | `abg team send codex "TEXT"` | Ask or answer a teammate |
+| `team_update` | `abg team update "TEXT"` | Report your status |
+| `team_update` | `abg team capabilities "Linear: read issues"` | List what teammates may lack |
+| `team_skill` | `abg team skill panel` | Read the steps for a review, proposals or a catch-up |
+
+[Local rooms](docs/LOCAL-ROOMS.md) is the full reference, with [other clients](docs/LOCAL-ROOMS.md#other-clients-and-separate-terminals), [message delivery](docs/LOCAL-ROOMS.md#when-clients-start) and [worktrees and permissions](docs/LOCAL-ROOMS.md#working-copies-and-permissions).
 
 ## Project
 
-A fork of [raysonmeng/agent-bridge](https://github.com/raysonmeng/agent-bridge), which introduced the Claude Code and Codex bridge. This fork adds multi-client rooms and a terminal dashboard.
+[Documentation](docs/README.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Classic Claude Code and Codex pair](docs/CLASSIC-PAIR.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 
-[Source](https://github.com/danielguedesb/agent-bridge) · [Documentation](docs/README.md) · [MIT license](LICENSE)
+A fork of [raysonmeng/agent-bridge](https://github.com/raysonmeng/agent-bridge), which introduced the Claude Code and Codex bridge. This fork adds rooms for several clients and the terminal dashboard.

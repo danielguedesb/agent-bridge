@@ -11,7 +11,7 @@ bun --version
 abg --version
 ```
 
-If Bun is missing, install it and restart your terminal. Use `bun upgrade` for an older installation. If only `abg` is missing, check your shell's `PATH` or repeat the [local build steps](../README.md#quick-start).
+If Bun is missing, install it and restart your terminal. Use `bun upgrade` for an older installation. If only `abg` is missing, check your shell's `PATH` or repeat the [install steps](../README.md#quick-install).
 
 ## Plugin didn't register during `npm install`
 

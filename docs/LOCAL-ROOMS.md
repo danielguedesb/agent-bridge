@@ -4,7 +4,7 @@ A room belongs to a project and has one objective. Everyone in the room works in
 
 ## First launch
 
-Follow the [quick start](../README.md#quick-start) to build the CLI. In your project, run `abg start` or name a room and its clients.
+[Install the CLI](../README.md#quick-install). In your project, run `abg start` or name a room and its clients.
 
 ```bash
 abg start

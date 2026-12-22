@@ -682,7 +682,7 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
   <div class="wrap">
     <p class="eyebrow reveal">quick start</p>
     <h2 class="reveal">Start a team in one terminal</h2>
-    <p class="lead reveal">Use the <a href="https://github.com/danielguedesb/agent-bridge#quick-start">source build</a> for local rooms. The published package may lag behind the source.</p>
+    <p class="lead reveal">Use the <a href="https://github.com/danielguedesb/agent-bridge#quick-install">source build</a> for local rooms. The npm package is the original project and has no rooms.</p>
     <div class="steps">
       <div class="step reveal">
         <div class="n">01</div>
@@ -690,7 +690,7 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
           <h3>Start a room in your project</h3>
           <pre><span class="cmd">abg start</span></pre>
           <p>In a new project the <code class="mono">main</code> room opens in your current checkout. Existing rooms keep their location. Reopen an older room named <code class="mono">default</code> with <code class="mono">abg start --room default</code>.</p>
-          <p>On the dashboard, click a room and an agent, then press Enter. The footer offers clickable <strong>N New room</strong>, <strong>+ Add agent</strong> and <strong>G Goal</strong> actions as space allows. Press <strong>?</strong> for shortcuts.</p>
+          <p>On the dashboard, click a room and an agent, then press Enter. Press <strong>N</strong> for a new room, <strong>+</strong> to add an agent and <strong>G</strong> to change the objective. Press <strong>?</strong> for shortcuts.</p>
           <p>Click a sidebar name or press Ctrl+S for the next agent and Ctrl+A for the previous one. In full screen (F7) or with one interactive agent, both keys go to the client. Click the back arrow or press Ctrl+G to return to the dashboard.</p>
         </div>
       </div>
@@ -701,7 +701,7 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
           <pre><span class="cmd">abg start --room potato claude codex agy agy</span></pre>
           <p>Press <strong>N</strong> on the dashboard and enter a name to start another room in place. The dashboard flags rooms that share a checkout, branch and edits. For a separate Git worktree from the local default branch, run <code class="mono">abg start --room review --worktree</code>. Use <code class="mono">--base HEAD</code> to create one from the current commit.</p>
           <p>Each room remembers its lineup automatically. These names request minimum counts. Repeating the command adds only missing clients. A shorter list keeps the extras. Use <code class="mono">--save</code> to set a project template for new rooms. Lineups never store full-access permissions.</p>
-          <p>Claude Code starts immediately. Without a launch goal, the others start when you open them or the driver assigns work. An already-open client may need a reminder to check its inbox. You handle permission requests in each terminal.</p>
+          <p>Claude Code starts immediately. Without a launch goal, the others start when you open them or the driver assigns work. AgentBridge reminds an idle agent that it has mail. You handle permission requests in each terminal.</p>
         </div>
       </div>
       <div class="step reveal">

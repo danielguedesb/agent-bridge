@@ -34,7 +34,7 @@ Client names specify minimum counts. Repeating the command adds only missing cli
 
 The first Claude Code client starts immediately. Without a launch goal, the other built-in clients start when you open them, assign them work or propose a handoff. [Inbox reminders](../LOCAL-ROOMS.md#when-clients-start) also reach running teammates and bring their results back to the driver. Native permission requests still need your attention.
 
-On the dashboard, click a room, then an agent, and press **Enter** to open it. Click **N New room**, **+ Add agent** or **G Goal** in the footer where space allows. Press **?** for shortcuts and **Esc** or **?** to close help.
+On the dashboard, click a room, then an agent, and press **Enter** to open it. Press **N** for a new room, **+** to add an agent and **G** to change the objective. Press **?** for shortcuts and **Esc** or **?** to close help.
 
 Inside a room, click a sidebar name or press **Ctrl+S** for the next agent and **Ctrl+A** for the previous one. Scroll over the sidebar to browse without switching. Arrow keys go to the active agent.
 
@@ -44,7 +44,7 @@ Press **Q** on the dashboard to detach and leave agents running. Return with `ab
 
 Reopen with `abg start --room potato`. Managed Claude Code, Codex and Antigravity clients can each [resume their own linked conversation](../LOCAL-ROOMS.md#reopen-a-conversation) if the native history still exists. If a conversation is unavailable or the client is unsupported, the client starts fresh with a notice. Background workers wait for new work.
 
-AgentBridge never types a teammate's message into a terminal. If a client is already open and idle, ask it to check its inbox. Review any permission prompts in the client's own terminal. The [local room guide](../LOCAL-ROOMS.md) covers worktrees, generic clients and collaboration commands.
+AgentBridge never types a teammate's message into a terminal. It [reminds an idle client](../LOCAL-ROOMS.md#when-clients-start) that it has mail, and the client reads its own inbox. Review any permission prompts in the client's own terminal. The [local room guide](../LOCAL-ROOMS.md) covers worktrees, generic clients and collaboration commands.
 
 ## Start a classic pair
 
