@@ -116,8 +116,8 @@ next="Check git status. No push attempted. Resolve the error and retry the relea
 git apply --index "$out/release.patch"
 next="Release changes staged. Inspect git status and finish the commit, then tag $tag, run $push and $retry"
 git commit -m "chore(release): $tag" -- "${files[@]}"
-next="Release committed locally. Inspect $tag before retrying git tag $tag, then run $push and $retry"
-git tag "$tag"
+next="Release committed locally. Inspect $tag before retrying git tag -m $tag $tag, then run $push and $retry"
+git tag -m "$tag" "$tag" # Git refuses a signed tag without a message.
 next="Check origin for master and $tag. If unchanged, retry $push then $retry"
 git push --atomic origin master "$tag"
 next="Master and $tag pushed. Check gh release view $tag --repo $repo for a partial release. If absent, run $retry"

@@ -137,6 +137,13 @@ describe.concurrent("scripts/release.sh", () => {
 
   test("commits both bundles and three manifests, pushes both refs and verifies the published version", async () => {
     const f = releaseFixture();
+    // For someone who signs every commit and tag.
+    const key = join(f.dir, "key");
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
+    f.git("config", "gpg.format", "ssh");
+    f.git("config", "user.signingKey", key);
+    f.git("config", "commit.gpgSign", "true");
+    f.git("config", "tag.gpgSign", "true");
     const result = await f.release(["patch"], "", "y\n");
     expect(result.output).toContain("Verified agentbridge v1.2.4");
     expect(result.exit).toBe(0);
@@ -147,7 +154,8 @@ describe.concurrent("scripts/release.sh", () => {
     ]);
     expect(f.git("status", "--porcelain")).toBe("");
     expect(f.published()).toBe(f.git("rev-parse", "HEAD"));
-    expect(f.git("--git-dir=" + f.remote, "rev-parse", "v1.2.4")).toBe(f.published());
+    expect(f.git("--git-dir=" + f.remote, "rev-parse", "v1.2.4^{commit}")).toBe(f.published());
+    for (const object of [["commit", "HEAD"], ["tag", "v1.2.4"]]) expect(f.git("cat-file", ...object)).toContain("BEGIN SSH SIGNATURE");
     expect(f.read("gh.log")).toMatch(/release create v1\.2\.4 .*agentbridge\.tgz --repo example\/shop --verify-tag/);
     const notes = f.read("published.md");
     expect(notes).toContain("feat: ship");
@@ -208,7 +216,7 @@ describe.concurrent("scripts/release.sh", () => {
     expect(result.exit).not.toBe(0);
     expect(result.output).toContain("git push --atomic origin master v1.2.4");
     expect(f.published()).toBe(f.base);
-    expect(f.git("rev-parse", "v1.2.4")).toBe(f.git("rev-parse", "HEAD"));
+    expect(f.git("rev-parse", "v1.2.4^{commit}")).toBe(f.git("rev-parse", "HEAD"));
     expect(f.read("gh.log")).not.toContain("release create");
   });
 
@@ -218,7 +226,7 @@ describe.concurrent("scripts/release.sh", () => {
     expect(result.exit).not.toBe(0);
     expect(result.output).toContain("gh release create v1.2.4");
     expect(result.output).toContain("--verify-tag");
-    expect(f.published()).toBe(f.git("rev-parse", "v1.2.4"));
+    expect(f.published()).toBe(f.git("rev-parse", "v1.2.4^{commit}"));
     expect(existsSync(result.output.match(/Package: (.+agentbridge\.tgz)/)![1])).toBe(true);
   });
 
