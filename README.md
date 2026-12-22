@@ -4,9 +4,9 @@ Run **Claude Code, Codex, Google Antigravity** or several copies of the same cli
 
 **[Install it](#install)**, then run `abg start` in your project.
 
-<img src="assets/readme-demo.gif" alt="A room with Claude Code, Codex and Antigravity. The user asks Claude Code to fix ticket SHOP-212. Codex reads the ticket for it, Antigravity changes the receipt, Claude Code changes the prices, Codex reviews, and Claude Code reports the result." width="100%">
+<img src="assets/readme-demo.gif" alt="A room with Claude Code, Codex and Antigravity. The user asks Claude Code to fix ticket SHOP-212. Codex reads the ticket for it and changes the receipt, Claude Code changes the prices, Antigravity reviews, and Claude Code reports the result." width="100%">
 
-*A real session, shortened to 37 seconds. [How we recorded it](docs/demo/RECORDING.md).*
+*A real session, shortened to 46 seconds. The project and its ticket are made up.*
 
 ## Install
 
