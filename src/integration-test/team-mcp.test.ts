@@ -50,7 +50,16 @@ describe("local team MCP", () => {
     await worker.callTool({ name: "team_assign", arguments: { to: "two", role: "reviewer", task: "Check formatting", files: ["report.md"] } });
     const inbox = await reviewer.callTool({ name: "team_inbox" });
     expect(JSON.stringify(inbox.content)).toContain("Check formatting");
+    const asked = async (client: Client) => {
+      const { isError, content } = await client.callTool({ name: "team_status" }) as { isError?: boolean; content: Array<{ text: string }> };
+      expect(isError).toBeFalsy();
+      const status = JSON.parse(content[0].text);
+      expect(status.units).toHaveLength(2);
+      return Object.keys(status)[0] === "capabilitiesRequest";
+    };
+    expect(await asked(reviewer)).toBe(true);
     await reviewer.callTool({ name: "team_update", arguments: { capabilities: ["lint"], status: "Reviewed" } });
+    expect([await asked(reviewer), await asked(worker)]).toEqual([false, true]);
     await reviewer.callTool({ name: "team_send", arguments: { to: "one", text: "Looks good" } });
     expect(store.status().units[1]).toMatchObject({ role: "reviewer", capabilities: ["lint"], status: "Reviewed" });
     expect(JSON.stringify((await worker.callTool({ name: "team_inbox" })).content)).toContain("Looks good");

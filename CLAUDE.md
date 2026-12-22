@@ -107,8 +107,9 @@ Only the driver edits during review.
 ### Coordination in a local team
 - Check `team_status` and drain `team_inbox` (up to 20 messages per call; repeat
   until empty) at startup, before acting on assignments or editing files, and
-  before finishing. Report your status via `team_update`. Send blockers and
-  results to the driver via `team_send`.
+  before finishing. Report your status via `team_update`. Include your
+  capabilities in the first ordinary one of a session, once your tools have loaded.
+  Send blockers and results to the driver via `team_send`.
 - While awaiting a peer, continue independent work. When none remains, end your
   turn if `team_status` shows `reminders: true`. AgentBridge then tells you when
   mail arrives. Otherwise use a bounded `team_inbox` wait.
@@ -136,10 +137,10 @@ Only the driver edits during review.
   older CLI, use `"$AGENTBRIDGE_CLI" team` when available.
 
 ### Use what a teammate has
-- Connectors and logins stay with the unit that has them. Unless `team_status`
-  shows your own list as `listed: "now"`, list in `team_update` capabilities the
-  few that teammates may lack: a name and what it gives. List a skill as
-  `skill NAME FOLDER`. Teammates read that folder and run the skill themselves.
+- Connectors and logins stay with the unit that has them. Its capabilities name the
+  few that teammates may lack. Follow a `capabilitiesRequest` in `team_status`.
+  `listed: "never"` means unknown, not none.
+- For a listed `skill NAME FOLDER`, read that folder and run the skill yourself.
 - Before you tell the user that you lack a tool, login or skill, check
   `team_status`. Ask one likely owner via `team_send` what you need, why, and
   whether it changes anything. An owner that has not started needs an assignment

@@ -183,6 +183,42 @@ describe("pair team", () => {
     expect(list()).toEqual([{ capabilities: [], listed: "never" }]);
   });
 
+  test("team_status asks only the caller for its list, until this session sends one", async () => {
+    const slot = "11111111-2222-4333-8444-555555555555";
+    const a = store.join("claude");
+    const b = peer.join("codex");
+    peer.bindConversation(b.session, slot, "/work");
+    const claude = new TeamTools(store, a.session);
+    const codex = new TeamTools(peer, b.session);
+    const asked = async (tools: TeamTools) => "capabilitiesRequest" in (await tools.call("team_status") as object);
+    // It comes first, before a long list of units.
+    const [[key, request]] = Object.entries(await claude.call("team_status") as object);
+    expect(key).toBe("capabilitiesRequest");
+    // Real clients were tried with these words. Without "[] if none" and
+    // "defer", an agent whose tools still load wipes its earlier list.
+    expect(request).toBe("Include capabilities in your next team_update this turn. Name a few distinctive tools or logins and what they offer. Mark unverified access. Use skill NAME FOLDER for skills. Send [] if none are useful. If still loading, defer. Shell equivalent is abg team capabilities [ITEMS...].");
+    // Asking changes nothing: no mail, no list. A status alone is no answer.
+    await claude.call("team_update", { status: "Reading" });
+    expect(await asked(claude)).toBe(true);
+    expect(store.status().units.map(u => [u.listed, u.unread])).toEqual([["never", 0], ["never", 0]]);
+    // The operator has no list to send.
+    expect(await teamStatus(store)).not.toHaveProperty("capabilitiesRequest");
+    // An empty list is an answer, and it answers for nobody else.
+    await claude.call("team_update", { capabilities: [] });
+    expect(await asked(claude)).toBe(false);
+    expect(await asked(codex)).toBe(true);
+    await codex.call("team_update", { status: "Ready", capabilities: ["Linear: read issues"] });
+    expect(await asked(codex)).toBe(false);
+    // The next session is asked again and keeps the earlier list until it answers.
+    peer.leave(b.session);
+    const next = peer.join("codex");
+    peer.bindConversation(next.session, slot, "/work");
+    const returning = new TeamTools(peer, next.session);
+    await returning.call("team_update", { status: "Tools still loading" });
+    expect(await asked(returning)).toBe(true);
+    expect(store.status().units[1]).toMatchObject({ capabilities: ["Linear: read issues"], listed: "earlier" });
+  });
+
   test("an oversized message is refused with the limit and what to do instead", async () => {
     const a = store.join("claude");
     const b = peer.join("codex");

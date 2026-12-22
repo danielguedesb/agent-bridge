@@ -247,6 +247,8 @@ A published skill is a folder on this machine. Teammates read it and run the ski
 
 The room remembers each list, so an agent that hasn't started yet still shows what it had. `team_status` marks such a list `earlier`. The list is the agent's own word. AgentBridge doesn't check it.
 
+While an agent hasn't sent a list in its current session, its own `team_status` starts with a request for one. The agent can add the list to its next update, or wait until its tools have loaded. AgentBridge sends no message for this and starts no turn. An agent that works alone and never checks `team_status` doesn't see the request, so an agent marked `never` may still have what you need.
+
 This suits occasional requests. If an agent needs a connector all the time, set it up in that agent's own client.
 
 ### Room skills

@@ -262,7 +262,13 @@ exec sleep 30
       const a = { [DIR]: dir, [SESSION]: first.session };
       const b = { [DIR]: dir, [SESSION]: second.session };
       expect(run(["team", "claim"], a).driver).toBe("agy");
+      // Both agents are asked for their list, the operator isn't. The command
+      // in the request answers it, also without items.
+      expect([run(["team"], a), run(["team"], b)].map(s => s.capabilitiesRequest)).toEqual(Array(2).fill(expect.stringContaining("abg team capabilities")));
+      expect(run(["--pair", "fix", "team"])).not.toHaveProperty("capabilitiesRequest");
+      run(["team", "capabilities"], a);
       run(["team", "capabilities", "terminal", "types"], b);
+      expect([run(["team"], a), run(["team"], b)].map(s => "capabilitiesRequest" in s)).toEqual([false, false]);
       run(["team", "assign", second.id, "reviewer", "Read the tests", "tests"], a);
       expect(run(["team", "inbox"], b)[0].text).toContain("Read the tests");
       const updated = run(["team", "update", "Done"], b);

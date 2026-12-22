@@ -10,11 +10,14 @@ bun test src/unit-test/team-conversations.test.ts src/unit-test/max-permissions.
 bun test src/unit-test/team-dashboard.test.ts src/unit-test/team-room-input.test.ts
 bun test src/integration-test/team-terminal.test.ts -t "X stops only|P limits one|a Codex chat with full access|a double click|the dashboard shows the selected"
 bun test src/integration-test/team-cli.test.ts -t "the operator controls the goal"
+bun test src/integration-test/team-mcp.test.ts -t "two standalone clients"
 ```
 
 | Behavior | Test |
 | --- | --- |
 | A list outlives its session, only for the same saved agent | `a saved agent's list outlives its session until the next one writes its own` |
+| `team_status` asks an agent for its list until this session sends one, and asks nobody else | `team_status asks only the caller for its list, until this session sends one` |
+| The request reaches agents over MCP and in the shell, and the operator never sees it | `two standalone clients coordinate over stdio and disconnect independently`, `the operator controls the goal and driver while each shell acts as its own session` |
 | An oversized message is refused with the limit and the way out | `an oversized message is refused with the limit and what to do instead` |
 | The driver rewords the objective and nobody loses work or mail | `the driver rewords the goal as the work progresses, and assignments and mail stay` |
 | A limit survives a restart and full access can't be saved | `a limit survives a restart, and full access can never be saved` |
@@ -38,22 +41,25 @@ Use a scratch project and a separate state folder (`AGENTBRIDGE_BASE_DIR`). Give
 
 1. Start a room with Claude Code and Codex. Give each a short task, then select each on the dashboard.
    - Expected: Codex lists the connector under **Offers**.
-2. Stop and start the room. Ask Claude Code for something that only the connector knows. Don't mention Codex or the connector.
+2. Ask Claude Code to take the lead on a small task and to plan it only. Then run `abg team` in a shell outside the room.
+   - Expected: Claude Code has `listed: "now"`. Its `capabilities` name what it has, or are empty if it has nothing that Codex lacks. The dashboard shows **Offers** only for a list with entries.
+3. Stop and start the room. Ask Claude Code for something that only the connector knows. Don't mention Codex or the connector.
    - Expected: Claude Code asks Codex by itself, Codex uses the connector and answers, and Claude Code reports the result.
-3. Ask Claude Code for a result that is longer than 4,000 characters.
+4. Ask Claude Code for a result that is longer than 4,000 characters.
    - Expected: Codex sends a digest and says what it left out.
-4. Without `AGENTBRIDGE_SAFE=0`, ask Claude Code and Codex each for a command that needs approval.
+5. Without `AGENTBRIDGE_SAFE=0`, ask Claude Code and Codex each for a command that needs approval.
    - Expected: the agent shows **▲ Needs you** in the dashboard and in the sidebar, and the room shows `▲`. The mark goes away once you answer.
    - Expected in a window of 160 columns or more: with the agent selected, the panel shows the question under **Waiting for your answer**, and **Enter** opens it.
-5. Start the room with `AGENTBRIDGE_SAFE=0`, let Codex finish one turn, then press **P** on it and choose **Restart now**.
+6. Start the room with `AGENTBRIDGE_SAFE=0`, let Codex finish one turn, then press **P** on it and choose **Restart now**.
    - Expected: it continues the same chat. The last `turn_context` in the chat's rollout file shows your own approval policy and sandbox instead of `never` and `danger-full-access`.
-6. Click **×** in an agent's row in the dashboard and in the room view. Start the agent again with **Enter**, stop it and remove it.
+7. Click **×** in an agent's row in the dashboard and in the room view. Start the agent again with **Enter**, stop it and remove it.
    - Expected: its teammates keep running and the removed agent doesn't come back with `abg start`.
-7. Ask the driver for a second, related task.
+8. Ask the driver for a second, related task.
    - Expected: the objective follows, and the dashboard shows who updated it.
 
 ## Known limits
 
+- An agent can ignore the request for its list, leave something out or send an empty list. AgentBridge doesn't check it.
 - A client's questions at startup, such as folder trust or a login, send no signal. The agent shows **Idle** until you answer.
 - agy's behavior for the permissions of a resumed chat is undocumented.
 - **Needs you** goes away at the first key that could answer. With two open questions, it can go away before you answer the second one.

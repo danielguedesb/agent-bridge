@@ -26,7 +26,7 @@ const text = { type: "string", minLength: 1, maxLength: MAX_TEXT };
 const shortText = { type: "string", minLength: 1, maxLength: 500 };
 
 export const TEAM_TOOLS = [
-  tool("team_status", "See the goal, driver, handoff, units, your full assignment, other task previews, unread counts, delivery status, whether AgentBridge reminds you about new mail and overlapping work in other rooms. Coordinate before editing overlapping files. Per unit, capabilities name the tools, logins and skills to ask for (listed: earlier means from its last session). state: not started means that only an assignment or handoff starts it, not a message. state: asking means that it waits for the operator. access: own means that its own client's settings decide what it may do."),
+  tool("team_status", "See the goal, driver, handoff, units, your full assignment, other task previews, unread counts, delivery status, whether AgentBridge reminds you about new mail and overlapping work in other rooms. Coordinate before editing overlapping files. Per unit, capabilities name the tools, logins and skills to ask for (listed: earlier means from its last session, never means unknown). state: not started means that only an assignment or handoff starts it, not a message. state: asking means that it waits for the operator. access: own means that its own client's settings decide what it may do."),
   tool("team_claim", "Claim the vacant driver role for a request that the user gave you, not for a teammate's question. Provide the goal if none is set or if the request is a new task.", { goal: text }),
   tool("team_handoff", "As driver, propose a successor and explain why. Stay responsible until the nominee accepts.",
     { to: unitName, reason: shortText }, ["to", "reason"]),
@@ -58,10 +58,16 @@ export function resultText(result: unknown) {
   return typeof result === "string" ? result : JSON.stringify(result);
 }
 
+// Clients skip this rule among their instructions, but follow it in a result.
+const CAPABILITIES_REQUEST = "Include capabilities in your next team_update this turn. Name a few distinctive tools or logins and what they offer. Mark unverified access. Use skill NAME FOLDER for skills. Send [] if none are useful. If still loading, defer. Shell equivalent is abg team capabilities [ITEMS...].";
+
 /** Only explicit status requests need to inspect Git. Never forward another room's inbox or goal. */
 export async function teamStatus(store: TeamStore, session?: string, active = () => true) {
   const dir = resolve(store.dir);
-  const status: ReturnType<TeamStore["status"]> & { reminders?: boolean } = store.status(session);
+  const found = store.status(session);
+  const own = found.units.find(unit => unit.id === found.self);
+  const status: typeof found & { capabilitiesRequest?: string; reminders?: boolean } =
+    own && own.listed !== "now" ? { capabilitiesRequest: CAPABILITIES_REQUEST, ...found } : found;
   // A room terminal that reminds its client says so in its record. Any other
   // session, such as a standalone abg run, checks its inbox for itself.
   if (session) {

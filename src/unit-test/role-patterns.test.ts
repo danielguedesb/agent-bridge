@@ -45,6 +45,12 @@ describe("collaboration guidance", () => {
     expect(TEAM_INSTRUCTIONS).toMatch(/Before you tell the user that you lack a tool, login or skill, check\s+`team_status`/);
   });
 
+  test("each agent says what it has with its first update, also where nothing asks for it", () => {
+    expect(TEAM_INSTRUCTIONS).toMatch(/Report your status via `team_update`\. Include your\s+capabilities in the first ordinary one of a session, once your tools have loaded/);
+    expect(TEAM_INSTRUCTIONS).toContain("Follow a `capabilitiesRequest` in `team_status`");
+    expect(TEAM_INSTRUCTIONS).toContain('`listed: "never"` means unknown, not none');
+  });
+
   test("seats the room's units when another skill asks for several reviewers or models", () => {
     expect(TEAM_INSTRUCTIONS).toMatch(/models from several vendors, the\s+driver seats the room's free units instead, by the rules in `panel`/);
   });
