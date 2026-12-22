@@ -43,7 +43,7 @@ export async function update(): Promise<boolean> {
   const { status } = spawnSync("sh", [join(root, "install.sh"), latest], { stdio: "inherit" });
   if (status !== 0) throw new Error("The update did not finish. The reason is above.");
   if (existsSync(pluginCacheRoot())) {
-    console.log("If you use the Claude Code plugin, run /plugin marketplace update agentbridge and /reload-plugins in Claude Code.");
+    console.log(`If you use the classic pair, run ${cliInvocationName()} init in its project and restart Claude Code.`);
   }
   return true;
 }

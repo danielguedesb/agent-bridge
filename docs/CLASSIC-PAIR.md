@@ -6,7 +6,7 @@ The classic bridge connects one Claude Code channel to one Codex thread. It supp
 
 Install Claude Code 2.1.80 or newer and Codex CLI. Sign in to both and check that `claude` and `codex` run from your shell. Windows support is experimental and needs the [development setup](#install-for-local-development).
 
-Install AgentBridge. It runs on [Bun](https://bun.sh) 1.3.11 or newer, which this command adds if it is missing. Follow its last lines, which can ask you to open a new terminal. Later, `abg update` installs the latest release.
+Install AgentBridge. It runs on [Bun](https://bun.sh) 1.3.11 or newer, which this command adds if it is missing. Follow its last lines, which can ask you to open a new terminal. If the computer has the original project, [remove that first](../README.md#coming-from-the-original-project). Later, `abg update` installs the latest release. Then run `abg init` in your project again and restart Claude Code.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh
@@ -33,7 +33,14 @@ If `abg init` can't install the plugin, enter these commands in Claude Code.
 /reload-plugins
 ```
 
-After `abg update`, run `/plugin marketplace update agentbridge` and then `/reload-plugins`. To remove the plugin, run `claude plugin uninstall agentbridge@agentbridge` and `claude plugin marketplace remove agentbridge` in your shell. `abg init` also creates `.agentbridge/` in a project.
+A plugin that you installed this way doesn't follow `abg update`. Update it in your shell, then restart Claude Code.
+
+```bash
+claude plugin marketplace update agentbridge
+claude plugin update agentbridge@agentbridge
+```
+
+To remove only the plugin, run `claude plugin marketplace remove agentbridge`.
 
 ### Install for local development
 

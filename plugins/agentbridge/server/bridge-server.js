@@ -16804,10 +16804,10 @@ function defineNumber(value, fallback) {
 }
 var BUILD_INFO = Object.freeze({
   version: defineString("0.2.0", "0.0.0-source"),
-  commit: defineString("6eb2c3e", "source"),
+  commit: defineString("c05c319", "source"),
   bundle: defineBundle("plugin"),
   contractVersion: defineNumber(1, CONTRACT_VERSION),
-  codeHash: defineString("4eb8e83dd23e", "source")
+  codeHash: defineString("bfb3c0b6ada6", "source")
 });
 function sameRuntimeContract(a, b) {
   if (!a || !b)
@@ -18637,7 +18637,7 @@ daemonClient.on("rejected", async (code) => {
     case CLOSE_CODE_CONTRACT_MISMATCH:
       reason = "rejected";
       notificationId = "system_bridge_contract_mismatch";
-      notificationContent = `\u26A0\uFE0F AgentBridge daemon rejected this session \u2014 protocol contract mismatch. The installed plugin and the running daemon are built from out-of-sync protocol versions. Run \`bun run install:global\` to rebuild + reinstall, then close and reopen Claude Code. Do NOT kill other pairs \u2014 this is local build skew, not a session conflict.`;
+      notificationContent = `\u26A0\uFE0F AgentBridge daemon rejected this session \u2014 protocol contract mismatch. The plugin and daemon use incompatible protocol versions. Run \`abg update\`. In your project, run \`abg init\` and reopen Claude Code. Leave other pairs running.`;
       break;
     default:
       reason = "rejected";

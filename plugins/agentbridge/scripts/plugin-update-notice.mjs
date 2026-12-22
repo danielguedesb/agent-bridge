@@ -63,8 +63,7 @@ try {
   if (typeof current === "string" && typeof latest === "string" && isStableUpgrade(current, latest)) {
     process.stdout.write(
       `AgentBridge plugin update available: ${current} -> ${latest}. ` +
-        `Update the plugin with /plugin marketplace update agentbridge then /reload-plugins ` +
-        `(and the CLI with abg update) so the CLI and plugin versions match.`,
+        `In the shell, run abg update and then abg init in this project. Then restart Claude Code.`,
     );
   }
 } catch {

@@ -246,8 +246,8 @@ export const CLOSE_CODE_TOKEN_MISMATCH = 4005;
  * CLOSE_CODE_TOKEN_MISMATCH (4005, stale token): a contract mismatch means the
  * installed plugin/daemon are built from incompatible protocol snapshots (one
  * side upgraded, the other did not), so the messages on this socket would parse
- * but silently misbehave. Recovery is a rebuild/reinstall (`bun run
- * install:global`) + a fresh Claude Code session, NOT killing another pair.
+ * but silently misbehave. Run `abg update`, run `abg init` in the project,
+ * then reopen Claude Code. Other pairs can keep running.
  *
  * Checked LAST in admission (after pair/cwd → 4004 and token → 4005) so a token
  * error is never masked as a contract error. A frontend that carries NO identity

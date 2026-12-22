@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pluginCacheRoot } from "../cli/plugin-cache";
 import {
   describeBuildDrift,
   evaluateArtifactAlignment,
@@ -32,6 +33,7 @@ let previousCwd: string;
 
 beforeEach(() => {
   previousCwd = process.cwd();
+  savedEnv.set("PATH", process.env.PATH);
   for (const key of ENV_KEYS) {
     savedEnv.set(key, process.env[key]);
     delete process.env[key];
@@ -50,6 +52,8 @@ afterEach(() => {
 });
 
 async function runDoctorJson(args: string[]) {
+  // Never run the user's Claude Code from a diagnostic test.
+  process.env.PATH = join(process.cwd(), "bin");
   const lines: string[] = [];
   const originalLog = console.log;
   console.log = (...parts: unknown[]) => {
@@ -289,6 +293,95 @@ describe("doctor command", () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  describe("Claude Code plugin alignment", () => {
+    let home: string;
+    let cache: string;
+
+    function stamp(path: string, hash: string) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `commit: defineString("abc1234", "source"), codeHash: defineString("${hash}", "source")`, { mode: 0o755 });
+    }
+
+    function plugin(folder: string, hash: string) {
+      stamp(join(folder, "server", "daemon.js"), hash);
+      return folder;
+    }
+
+    function claude(output: string, code = 0) {
+      writeFileSync(join(home, "bin", "claude"), `#!/bin/sh
+[ "$*" = "plugin list --json" ] || exit 2
+/bin/cat <<'JSON'
+${output}
+JSON
+exit ${code}
+`, { mode: 0o755 });
+    }
+
+    function alignment() {
+      // Bun caches homedir and the executable search path at process startup.
+      const { stdout, exitCode } = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli.ts"), "doctor", "--json"], {
+        cwd: home,
+        env: { HOME: home, PATH: join(home, "bin"), AGENTBRIDGE_BASE_DIR: join(home, "state") },
+      });
+      const check = JSON.parse(stdout.toString()).checks.find((c: { name: string }) => c.name === "artifact alignment");
+      expect(exitCode).toBe(check.status === "fail" ? 1 : 0);
+      return check.status;
+    }
+
+    beforeEach(() => {
+      home = mkdtempSync(join(tmpdir(), "abg-doctor-plugin-"));
+      cache = pluginCacheRoot(home);
+      stamp(join(home, "bin", "abg"), "current");
+    });
+
+    afterEach(() => {
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    test("without Claude, ignores orphaned versions but still checks the remaining cache", () => {
+      const old = plugin(join(cache, "0.1.0"), "old");
+      writeFileSync(join(old, ".orphaned_at"), "2026-12-22");
+      plugin(join(cache, "0.2.0"), "current");
+      expect(alignment()).toBe("ok");
+      plugin(join(cache, "0.2.0"), "different");
+      expect(alignment()).toBe("fail");
+    });
+
+    test("uses readFromFolder even when installPath and the checkout contain older builds", () => {
+      const installPath = plugin(join(cache, "0.1.0"), "old");
+      const readFromFolder = plugin(join(home, "installed package", "plugins", "agentbridge"), "current");
+      plugin(join(home, "plugins", "agentbridge"), "other");
+      claude(JSON.stringify([{ id: "agentbridge@agentbridge", installPath, readFromFolder }]));
+      expect(alignment()).toBe("ok");
+      plugin(readFromFolder, "different");
+      expect(alignment()).toBe("fail");
+    });
+
+    test("uses only the matching installPath and ignores leftover files after uninstall", () => {
+      const other = { id: "other@agentbridge", installPath: plugin(join(cache, "0.1.0"), "old") };
+      const installPath = plugin(join(cache, "0.2.0"), "current");
+      const active = { id: "agentbridge@agentbridge", installPath };
+      claude(JSON.stringify([other, active]));
+      expect(alignment()).toBe("ok");
+      claude(JSON.stringify([{ ...active, enabled: false }]));
+      expect(alignment()).toBe("skip");
+      claude(JSON.stringify([other]));
+      expect(alignment()).toBe("skip");
+    });
+
+    test("falls back to the cache on a failed or unsupported JSON command", () => {
+      const old = plugin(join(cache, "0.1.0"), "old");
+      writeFileSync(join(old, ".orphaned_at"), "");
+      plugin(join(cache, "0.2.0"), "current");
+      claude("[]", 1);
+      expect(alignment()).toBe("ok");
+      claude("Plugin list unavailable");
+      expect(alignment()).toBe("ok");
+      plugin(join(cache, "0.2.0"), "different");
+      expect(alignment()).toBe("fail");
+    });
+  });
 });
 
 /**
@@ -313,7 +406,8 @@ describe("evaluateArtifactAlignment (codeHash basis)", () => {
       { label: "repo-bundle", commit: "aaa1111", codeHash: "000000000000" },
     ]);
     expect(check.status).toBe("fail");
-    expect(check.hint).toBeDefined();
+    expect(check.hint).toMatch(/abg update.*abg init.*reopen Claude Code/);
+    expect(check.hint).not.toContain("install:global");
   });
 
   test("legacy artifact without codeHash falls back to the stamp basis, annotated", () => {
@@ -324,6 +418,8 @@ describe("evaluateArtifactAlignment (codeHash basis)", () => {
     expect(split.status).toBe("fail");
     expect(split.detail).toContain("stamp"); // basis is visible in the output
     expect(split.hint).toContain("squash"); // may be a stamp-lag false positive
+    expect(split.hint).toMatch(/abg update.*abg init.*reopen Claude Code/);
+    expect(split.hint).not.toContain("install:global");
 
     const aligned = evaluateArtifactAlignment([
       { label: "launcher(dist)", commit: "aaa1111", codeHash: "feedfacecafe" },

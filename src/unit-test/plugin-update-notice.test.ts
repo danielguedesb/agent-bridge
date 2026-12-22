@@ -37,8 +37,8 @@ describe("plugin-update-notice.mjs", () => {
     const out = run(stateDir, pluginJson);
     expect(out).toContain("plugin update available");
     expect(out).toContain("0.1.6 -> 0.1.9");
-    expect(out).toContain("/plugin marketplace update agentbridge");
-    expect(out).toContain("/reload-plugins");
+    expect(out).toContain("run abg update and then abg init");
+    expect(out).toContain("restart Claude Code");
   });
 
   test("prints nothing when the plugin is already at the latest version", () => {

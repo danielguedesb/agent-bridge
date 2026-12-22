@@ -21,8 +21,7 @@
  * The latest GitHub release is the single authoritative source (see
  * cli/update.ts). `scripts/check-plugin-versions.js` keeps the
  * package/plugin/marketplace versions equal, so it is a faithful proxy for the
- * plugin version too. The notice still surfaces both the CLI (`abg update`) and
- * plugin (`/plugin marketplace update`) upgrade paths.
+ * plugin version too. `abg update` says what is left to do for the plugin.
  */
 
 import { readFileSync } from "node:fs";
@@ -132,8 +131,7 @@ export function buildUpdateNotice(current: string, latest: string, isTTY: boolea
   const reset = isTTY ? "\x1b[0m" : "";
   return [
     `${yellow}⚠ AgentBridge update available: ${bold}${current}${reset}${yellow} → ${bold}${latest}${reset}`,
-    `  CLI:    ${cliInvocationName()} update`,
-    `  Plugin: /plugin marketplace update agentbridge   (then /reload-plugins)`,
+    `  Run: ${cliInvocationName()} update`,
     `  (silence with NO_UPDATE_NOTIFIER=1)`,
   ].join("\n");
 }

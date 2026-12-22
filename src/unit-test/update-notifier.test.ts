@@ -41,12 +41,11 @@ const tick = () => new Promise((r) => setTimeout(r, 10));
 const CLEAN_ENV = {} as NodeJS.ProcessEnv; // not suppressed by env
 
 describe("buildUpdateNotice", () => {
-  test("shows current → latest and both upgrade commands", () => {
+  test("shows current → latest and the command that updates", () => {
     const msg = buildUpdateNotice("0.1.6", "0.2.0", false);
     expect(msg).toContain("0.1.6");
     expect(msg).toContain("0.2.0");
-    expect(msg).toContain("CLI:    abg update");
-    expect(msg).toContain("/plugin marketplace update agentbridge");
+    expect(msg).toContain("Run: abg update");
   });
   test("omits ANSI color when not a TTY, includes it on a TTY", () => {
     expect(buildUpdateNotice("0.1.6", "0.2.0", false)).not.toContain("\x1b[");
@@ -205,7 +204,7 @@ describe("maybeNotifyUpdate — interactive prompt", () => {
 
     expect(decision).toBe("continue");
     expect(out).toHaveLength(1);
-    expect(out[0]).toContain("CLI:");
+    expect(out[0]).toContain("Run: abg update");
     expect(readCacheFile(sd).dismissedVersion).toBeUndefined();
   });
 

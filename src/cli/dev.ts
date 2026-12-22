@@ -26,9 +26,6 @@ export async function runDev(args: string[] = []) {
     console.error("  the published package does not ship the build scripts.");
     console.error("");
     console.error("    cd <agent_bridge repo> && bun src/cli.ts dev");
-    console.error("");
-    console.error("  Tip: from the repo, `bun run install:global` updates the global CLI");
-    console.error("  AND syncs the Claude Code plugin in one step.");
     process.exit(1);
   }
 

@@ -269,15 +269,10 @@ daemonClient.on("rejected", async (code: number) => {
       notificationContent = `⚠️ AgentBridge daemon rejected this session — control token mismatch (the daemon likely restarted and rotated its token). Start a fresh session with \`${pairScopedCommand("claude")}\` to pick up the current token.`;
       break;
     case CLOSE_CODE_CONTRACT_MISMATCH:
-      // The frontend and daemon were built from incompatible protocol snapshots
-      // (one upgraded, the other did not) — messages would parse but silently
-      // drift. The fix is to rebuild/reinstall so BOTH sides share the same
-      // contract, NOT to kill another pair (its daemon is fine; the mismatch is
-      // local build skew). Distinct message so the user reinstalls instead of
-      // chasing a phantom "another session" / "wrong directory" conflict.
+      // Updating the CLI and registering its plugin again keeps other pairs running.
       reason = "rejected";
       notificationId = "system_bridge_contract_mismatch";
-      notificationContent = `⚠️ AgentBridge daemon rejected this session — protocol contract mismatch. The installed plugin and the running daemon are built from out-of-sync protocol versions. Run \`bun run install:global\` to rebuild + reinstall, then close and reopen Claude Code. Do NOT kill other pairs — this is local build skew, not a session conflict.`;
+      notificationContent = `⚠️ AgentBridge daemon rejected this session — protocol contract mismatch. The plugin and daemon use incompatible protocol versions. Run \`abg update\`. In your project, run \`abg init\` and reopen Claude Code. Leave other pairs running.`;
       break;
     default:
       reason = "rejected";

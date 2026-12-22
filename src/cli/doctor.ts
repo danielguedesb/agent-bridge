@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { MARKETPLACE_NAME, PLUGIN_NAME } from "../cli";
 import { pluginCacheRoot } from "./plugin-cache";
 import {
   BUILD_INFO,
@@ -415,7 +417,7 @@ function isUsableCodeHash(hash: string | null): hash is string {
  * artifact lacks a codeHash do we fall back to the historical stamp
  * comparison, annotated as such.
  */
-export function evaluateArtifactAlignment(stamps: ArtifactStamp[]): DoctorCheck {
+export function evaluateArtifactAlignment(stamps: ArtifactStamp[], cli = "abg"): DoctorCheck {
   if (stamps.length < 2) {
     return {
       name: "artifact alignment",
@@ -424,6 +426,7 @@ export function evaluateArtifactAlignment(stamps: ArtifactStamp[]): DoctorCheck 
     };
   }
 
+  const recovery = `Run ${cli} update. In your project, run ${cli} init and reopen Claude Code.`;
   if (stamps.every((stamp) => isUsableCodeHash(stamp.codeHash))) {
     const rendered = stamps.map((stamp) => `${stamp.label}=${stamp.codeHash}`).join(", ");
     if (new Set(stamps.map((stamp) => stamp.codeHash)).size === 1) {
@@ -433,9 +436,7 @@ export function evaluateArtifactAlignment(stamps: ArtifactStamp[]): DoctorCheck 
       name: "artifact alignment",
       status: "fail",
       detail: `deployed artifacts contain DIFFERENT code (codeHash basis): ${rendered}`,
-      hint:
-        "Mismatched builds can replace each other’s daemons and interrupt sessions. " +
-        "Run bun run install:global from the repository to align the global CLI and plugin cache, then reopen Claude Code.",
+      hint: "Mismatched builds can replace each other’s daemons and interrupt sessions. " + recovery,
     };
   }
 
@@ -454,18 +455,43 @@ export function evaluateArtifactAlignment(stamps: ArtifactStamp[]): DoctorCheck 
     detail: `deployed artifacts are at DIFFERENT builds (legacy commit-stamp basis): ${rendered}`,
     hint:
       "Legacy builds lack a codeHash, so stamp differences after a squash merge may be harmless. " +
-      "Actual build differences can interrupt sessions. Run bun run install:global from the repository to align the CLI and plugin cache, " +
-      "then reopen Claude Code. Updated builds compare by codeHash.",
+      "Actual build differences can interrupt sessions. " + recovery,
   };
 }
 
-/**
- * Cross-artifact build alignment. Three deployables each embed build identity
- * stamps (global CLI dist, Claude Code plugin cache, this launcher); when they
- * split, launchers replace-war each other's daemons — the failure mode behind
- * several live incidents. Collection happens here (I/O); the verdict lives in
- * the pure {@link evaluateArtifactAlignment}.
- */
+/** Claude Code can load a plugin in place while keeping older copies in its cache. */
+function pluginFolders(): { label: string; folder: string }[] {
+  try {
+    const output = execFileSync("claude", ["plugin", "list", "--json"], {
+      encoding: "utf8",
+      env: process.env,
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 10_000,
+      killSignal: "SIGKILL",
+    });
+    const plugins: unknown = JSON.parse(output);
+    if (Array.isArray(plugins)) {
+      const id = `${PLUGIN_NAME}@${MARKETPLACE_NAME}`;
+      const plugin = plugins.find((entry) => entry?.id === id && entry.enabled !== false);
+      if (!plugin) return [];
+      const folder = [plugin.readFromFolder, plugin.installPath].find((path) => typeof path === "string" && path);
+      if (folder) return [{ label: "claude-plugin", folder }];
+    }
+  } catch {
+    // Older versions may not support JSON. Fall back to the remaining cache entries.
+  }
+
+  const root = pluginCacheRoot();
+  try {
+    return readdirSync(root)
+      .filter((version) => !existsSync(join(root, version, ".orphaned_at")))
+      .map((version) => ({ label: `plugin-cache@${version}`, folder: join(root, version) }));
+  } catch {
+    return [];
+  }
+}
+
+/** Compare the launcher, global CLI and the plugin Claude Code loads. */
 function artifactAlignmentCheck(): DoctorCheck {
   const stamps: ArtifactStamp[] = [];
   if (BUILD_INFO.commit !== "source") {
@@ -482,23 +508,12 @@ function artifactAlignmentCheck(): DoctorCheck {
       if (stamp) stamps.push({ label: "global-cli", ...stamp });
     } catch {}
   }
-  const cacheRoot = pluginCacheRoot();
-  try {
-    for (const version of readdirSync(cacheRoot)) {
-      const stamp = extractBundleStamp(join(cacheRoot, version, "server", "daemon.js"));
-      if (stamp) stamps.push({ label: `plugin-cache@${version}`, ...stamp });
-    }
-  } catch {}
-  // Inside a repo checkout, the committed bundle is a fourth artifact (the dev
-  // marketplace loads it directly). A repo ahead of the installed artifacts is
-  // the "forgot install:global" state — exactly what this check should expose.
-  const repoBundle = join(process.cwd(), "plugins", "agentbridge", "server", "daemon.js");
-  if (existsSync(repoBundle)) {
-    const stamp = extractBundleStamp(repoBundle);
-    if (stamp) stamps.push({ label: "repo-bundle", ...stamp });
+  for (const { label, folder } of pluginFolders()) {
+    const stamp = extractBundleStamp(join(folder, "server", "daemon.js"));
+    if (stamp) stamps.push({ label, ...stamp });
   }
 
-  return evaluateArtifactAlignment(stamps);
+  return evaluateArtifactAlignment(stamps, cliInvocationName());
 }
 
 /**
