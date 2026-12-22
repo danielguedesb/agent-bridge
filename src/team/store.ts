@@ -22,16 +22,27 @@ export function isConversationId(value: unknown): value is string {
   return typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value);
 }
 
+/** What a unit's terminal owner sees its client do. Empty when nobody watches it. */
+export type State = "" | "not started" | "working" | "idle" | "asking";
+/** Permissions as launched: all of them, or whatever the client's own settings say. */
+export type Access = "" | "full" | "own";
+
 export interface Unit {
   id: string;
   client: string;
   status: string;
+  /** "asking" means that the client waits for the operator in its own terminal. */
+  state: State;
+  stateAt: number;
+  access: Access;
   role: "unassigned" | "worker" | "reviewer";
   task: string;
   files: string[];
   unread: number;
   wake: string;
   capabilities: string[];
+  /** Whether this session wrote its capabilities, or an earlier one of the same seat. */
+  listed: "now" | "earlier" | "never";
 }
 
 interface Member {
@@ -60,6 +71,17 @@ interface Leadership {
   proposal: string | null;
   lastChange: string | null;
 }
+
+// Columns that later builds added. A room can hold units of several builds at
+// once. An older one inserts whole rows into the other tables, so those never
+// change shape.
+const COLUMNS = [
+  ["units", "wake", "TEXT NOT NULL DEFAULT ''"],
+  ["units", "state", "TEXT NOT NULL DEFAULT ''"],
+  ["units", "stateAt", "INTEGER NOT NULL DEFAULT 0"],
+  ["units", "access", "TEXT NOT NULL DEFAULT ''"],
+  ["conversations", "capabilities", "TEXT"],
+];
 
 function checkText(value: unknown, limit = MAX_TEXT): asserts value is string {
   if (typeof value !== "string" || !value.trim() || value.length > limit || value.includes("\0")) {
@@ -125,13 +147,16 @@ export class TeamStore {
         PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS units (
           session TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, client TEXT NOT NULL,
-          pid INTEGER NOT NULL, status TEXT NOT NULL DEFAULT '', wake TEXT NOT NULL DEFAULT ''
+          pid INTEGER NOT NULL, status TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS conversations (
           slot TEXT PRIMARY KEY, member TEXT NOT NULL, client TEXT NOT NULL, cwd TEXT NOT NULL,
           owner TEXT UNIQUE REFERENCES units(session) ON DELETE SET NULL, native_id TEXT
         );
         CREATE TABLE IF NOT EXISTS goal (singleton INTEGER PRIMARY KEY CHECK(singleton=1), text TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS goal_update (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1), text TEXT NOT NULL, author TEXT, at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS leadership (
           singleton INTEGER PRIMARY KEY CHECK(singleton=1),
           driver TEXT REFERENCES units(session) ON DELETE SET NULL,
@@ -156,8 +181,10 @@ export class TeamStore {
       // column check and migration so only the first opener runs ALTER.
       this.db.transaction(() => {
         this.db.run("INSERT OR IGNORE INTO leadership (singleton) VALUES (1)");
-        if (!this.db.query("SELECT 1 FROM pragma_table_info('units') WHERE name = 'wake'").get()) {
-          this.db.exec("ALTER TABLE units ADD COLUMN wake TEXT NOT NULL DEFAULT ''");
+        for (const [table, name, type] of COLUMNS) {
+          if (!this.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, name)) {
+            this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+          }
         }
       }).immediate();
     } catch (error) {
@@ -207,6 +234,10 @@ export class TeamStore {
       WHERE owner = ? AND client = ? AND native_id IS NOT ?`, [id, session, client, id]);
   }
 
+  setAccess(session: string, access: Access) {
+    this.db.run("UPDATE units SET access = ? WHERE session = ?", [access, session]);
+  }
+
   disconnectAll() {
     // Membership and messages are session-bound. Keep the project's goal as context.
     // Some Bun versions count cascading message/role changes in run().changes.
@@ -217,11 +248,18 @@ export class TeamStore {
     return this.db.query<{ text: string }, []>("SELECT text FROM goal").get()?.text ?? null;
   }
 
+  private replaceGoal(text: string, author: string | null) {
+    this.db.run("INSERT OR REPLACE INTO goal VALUES (1, ?)", [text]);
+    this.db.run("INSERT OR REPLACE INTO goal_update VALUES (1, ?, ?, ?)", [text, author, Date.now()]);
+  }
+
+  // The operator's new goal starts over. An update by the driver describes
+  // the same work, so assignments and mail stay.
   private writeGoal(text: string) {
     checkText(text);
     const previous = this.goal();
     if (text === previous) return;
-    this.db.run("INSERT OR REPLACE INTO goal VALUES (1, ?)", [text]);
+    this.replaceGoal(text, null);
     this.db.run("DELETE FROM assignments");
     this.db.run("UPDATE leadership SET nominee = NULL, proposal = NULL");
     this.db.run("UPDATE units SET status = ''");
@@ -284,12 +322,15 @@ export class TeamStore {
   private roster(): Unit[] {
     type Row = Omit<Unit, "files" | "capabilities"> & { files: string; capabilities: string };
     return this.db.query<Row, []>(`
-      SELECT u.id, u.client, u.status, u.wake, coalesce(a.role, 'unassigned') AS role,
+      SELECT u.id, u.client, u.status, u.state, u.stateAt, u.access, u.wake,
+        coalesce(a.role, 'unassigned') AS role,
         coalesce(a.task, '') AS task, coalesce(a.files, '[]') AS files,
-        coalesce(c.items, '[]') AS capabilities,
+        coalesce(c.items, s.capabilities, '[]') AS capabilities,
+        CASE WHEN c.items IS NOT NULL THEN 'now' WHEN s.capabilities IS NOT NULL THEN 'earlier' ELSE 'never' END AS listed,
         (SELECT count(*) FROM messages WHERE recipient = u.session) AS unread
       FROM units u LEFT JOIN assignments a ON a.session = u.session
-      LEFT JOIN capabilities c ON c.session = u.session ORDER BY u.rowid
+      LEFT JOIN capabilities c ON c.session = u.session
+      LEFT JOIN conversations s ON s.owner = u.session ORDER BY u.rowid
     `).all().map(row => ({ ...row, files: JSON.parse(row.files), capabilities: JSON.parse(row.capabilities) }));
   }
 
@@ -305,8 +346,17 @@ export class TeamStore {
     };
   }
 
+  // An older build writes only the goal, and then its author is unknown.
+  private goalUpdate() {
+    return this.db.query<{ by: string | null; at: number }, []>(
+      "SELECT u.author AS by, u.at FROM goal_update u JOIN goal g ON g.text = u.text",
+    ).get();
+  }
+
   status(session?: string) {
-    return this.db.transaction(() => ({ ...this.overview(session), units: this.roster() })).immediate();
+    return this.db.transaction(() => ({
+      ...this.overview(session), goalUpdate: this.goalUpdate(), units: this.roster(),
+    })).immediate();
   }
 
   // Avoid loading every assignment and inbox count for a mutation response.
@@ -317,17 +367,27 @@ export class TeamStore {
     }).immediate();
   }
 
-  update(session: string, status?: unknown, capabilities?: unknown) {
-    if (status === undefined && capabilities === undefined) throw new Error("Provide status or capabilities.");
+  update(session: string, status?: unknown, capabilities?: unknown, goal?: unknown) {
+    if (status === undefined && capabilities === undefined && goal === undefined) {
+      throw new Error("Provide status, capabilities or goal.");
+    }
     this.db.transaction(() => {
-      this.requireUnit(session);
+      const self = this.requireUnit(session);
+      if (goal !== undefined) {
+        this.requireDriver(session);
+        checkText(goal);
+        if (goal !== this.goal()) this.replaceGoal(goal, self.id);
+      }
       if (status !== undefined) {
         checkText(status, 500);
         this.db.run("UPDATE units SET status = ? WHERE session = ?", [status, session]);
       }
       if (capabilities !== undefined) {
-        const items = [...new Set(strings(capabilities, 20, 100))];
-        this.db.run("INSERT OR REPLACE INTO capabilities VALUES (?, ?)", [session, JSON.stringify(items)]);
+        const items = JSON.stringify([...new Set(strings(capabilities, 20, 300))]);
+        this.db.run("INSERT OR REPLACE INTO capabilities VALUES (?, ?)", [session, items]);
+        // The seat keeps its list for the next session, which can start
+        // without a turn of its own.
+        this.db.run("UPDATE conversations SET capabilities = ? WHERE owner = ?", [items, session]);
       }
     }).immediate();
   }
@@ -355,8 +415,7 @@ export class TeamStore {
       if (driver && driver !== session) throw new Error("A driver is already active. Arrange a handoff.");
       if (goal !== undefined) {
         checkText(goal);
-        if (this.goal() && this.goal() !== goal) throw new Error("A different goal is on record. Ask the operator to change it.");
-        this.writeGoal(goal);
+        if (goal !== this.goal()) this.replaceGoal(goal, self.id);
       }
       if (!this.goal()) throw new Error("Provide the user's objective as goal when claiming the first task.");
       if (!driver) this.changeDriver(self, null);
@@ -423,6 +482,10 @@ export class TeamStore {
   }
 
   send(session: string, to: unknown, text: unknown) {
+    if (typeof text === "string" && text.length > MAX_TEXT) {
+      throw new Error(`A message holds ${MAX_TEXT} characters and this one has ${text.length}. Nothing was sent. `
+        + "Send a digest, say what you left out and let the reader ask for the parts it needs.");
+    }
     checkText(text);
     return this.db.transaction(() => {
       const sender = this.requireUnit(session).id;
@@ -455,13 +518,23 @@ export class TeamStore {
     `).get(session)!;
   }
 
+  setWake(session: string, wake: string): boolean {
+    return this.publish("UPDATE units SET wake = substr(?, 1, 120) WHERE session = ?", wake, session);
+  }
+
+  /** An owner without terminal input to protect can wait for its turn. */
+  setState(session: string, state: State, wait = false): boolean {
+    const sql = "UPDATE units SET state = ?, stateAt = ? WHERE session = ?";
+    const values = [state, Date.now(), session];
+    return wait ? this.db.query(sql).run(...values).changes > 0 : this.publish(sql, ...values);
+  }
+
   // Don't delay PTY input behind another writer. The owner retries skipped
   // writes on its next poll. SQLite counts matching rows even if unchanged.
-  setWake(session: string, wake: string): boolean {
+  private publish(sql: string, ...values: (string | number)[]): boolean {
     this.db.exec("PRAGMA busy_timeout = 0");
     try {
-      return this.db.query("UPDATE units SET wake = substr(?, 1, 120) WHERE session = ?")
-        .run(wake, session).changes > 0;
+      return this.db.query(sql).run(...values).changes > 0;
     } catch (error) {
       if (error instanceof SQLiteError && error.code?.startsWith("SQLITE_BUSY")) return false;
       throw error;

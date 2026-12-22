@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderDashboard, type DashboardTarget, type RoomView } from "../team/dashboard";
+import { choices, closeRequest, renderCloseMenu } from "../team/close-menu";
 import { palette, roomSidebar, sidebarWidth } from "../team/room-sidebar";
 
 function room(): RoomView {
@@ -9,7 +10,8 @@ function room(): RoomView {
     goal: "Review a large team", driver: "client-1", sessions: [],
     units: Array.from({ length: 30 }, (_, i) => ({
       id: `client-${i + 1}`, client: "client", status: "", task: "", files: [],
-      capabilities: [], role: "unassigned", unread: i === 29 ? 2 : 0, wake: "",
+      capabilities: [], listed: "never", role: "unassigned", unread: i === 29 ? 2 : 0, wake: "",
+      state: "", stateAt: 0, access: "",
     })),
   };
 }
@@ -21,11 +23,11 @@ describe("local dashboard", () => {
     const isolated = { ...room(), name: "release", dir: "/state/release" };
     const view = { rooms: [here, same, isolated], room: 0, unit: 0, note: "", warnings: [] };
     const screen = () => Bun.stripANSI(renderDashboard(view, 120, 36));
-    expect(screen()).toContain("Branch  feature");
-    expect(screen()).toContain("Shared checkout · review");
+    expect(screen()).toContain("feature in /projects/demo/web");
+    expect(screen()).toContain("Shares its files with review ");
     expect(screen()).not.toContain("review, release");
     same.units = [];
-    expect(screen()).not.toContain("Shared checkout");
+    expect(screen()).not.toContain("Shares its files");
   });
 
   test("chat recovery appears in the activity column until a client reports progress", () => {
@@ -38,7 +40,7 @@ describe("local dashboard", () => {
     const view = { rooms: [current], room: 0, unit: 0, note: "", warnings: [] };
     const screen = () => Bun.stripANSI(renderDashboard(view, 120, 36));
     expect(screen()).toContain("Saved chat");
-    expect(screen()).toContain("Saved chat · on demand");
+    expect(screen()).toContain("Saved chat, works on demand");
     expect(screen()).toContain("Fresh chat");
     current.units[1].status = "Running checks";
     expect(screen()).toContain("Running checks");
@@ -110,8 +112,12 @@ describe("local dashboard", () => {
       const row = (n: number) => frame.split(`\x1b[${n};1H`)[1].split(`\x1b[${n+1};1H`)[0];
       expect(row(5)).toContain(`38;2;${palette.accent};48;2;${palette.pane}mAgents`);
       expect(row(6)).toContain(`38;2;${palette.bg};48;2;${palette.pane}m▅`);
-      expect(row(7)).toContain("48;2;" + palette.focus);
-      expect(row(8)).toContain("48;2;" + palette.bg);
+      // Two agents have room for a line about each and a blank one between.
+      for (const y of [7, 8]) expect(row(y)).toContain("48;2;" + palette.focus);
+      for (const y of [9, 10]) {
+        expect(row(y)).toContain("48;2;" + palette.bg);
+        expect(row(y)).not.toContain("48;2;" + palette.focus);
+      }
       expect(row(13)).toContain("48;2;" + palette.bg);
       expect(row(14)).toContain(`38;2;${palette.rule};48;2;${palette.pane}m─`);
       expect(row(15)).toContain(`38;2;${palette.accent};48;2;${palette.pane}mRooms`);
@@ -124,8 +130,7 @@ describe("local dashboard", () => {
     const view = { rooms: [room()], room: 0, unit: 0, note: "", warnings: [] };
     const footer = (width: number) => Bun.stripANSI(renderDashboard(view, width, 24)).slice(-2 * width, -width);
     view.rooms[0].sessions.push({ id: "client-1", pid: 10, socket: "/tmp/example", mode: "terminal" });
-    expect(footer(120)).toContain("L Label agent");
-    expect(footer(120)).toContain("R Rename room");
+    expect(footer(120)).toMatch(/^ {3}Enter Open {3}↑ ↓ Agents {3}← → Rooms {3}N New room {20,}\? Help {3}Q Detach {3}C Close… {3}$/);
     const stopped = { ...room(), units: [] };
     for (const rooms of [view.rooms, [stopped], []]) {
       for (let width = 45; width <= 165; width++) {
@@ -180,9 +185,10 @@ describe("local dashboard", () => {
       for (const [index, action] of (["room", "project", "all"] as const).entries()) {
         const confirmation = { room: main, rooms, action };
         const text = Bun.stripANSI(renderDashboard({ ...view, confirmation }, width, height, targets));
-        expect(text).toContain("2 projects · 3 rooms");
-        expect(text).toContain("Stop " + (index + 1) + " managed agent");
-        expect(text).toContain("Hide " + (index + 1) + " room");
+        expect(text).toContain("2 projects, 3 rooms");
+        const plural = index ? "s" : "";
+        expect(text).toContain(["Close room main?", "Close project demo?", "Close all rooms?"][index]);
+        expect(text).toContain(`Stops ${index + 1} agent${plural} and hides ${index + 1} room${plural}.`);
         expect(text).not.toContain("Forget");
         const choices = targets.filter(t => "scope" in t);
         expect(choices.map(t => t.scope)).toEqual(["room", "project", "all"]);
@@ -190,7 +196,7 @@ describe("local dashboard", () => {
       }
       const confirmation = { room: main, rooms, action: "forget" as const };
       const text = Bun.stripANSI(renderDashboard({ ...view, confirmation }, width, height, targets));
-      expect(text).toContain("Forget room?");
+      expect(text).toContain("Forget room main?");
       expect(targets.some(hit => "scope" in hit)).toBeFalse();
     }
   });
@@ -237,7 +243,7 @@ describe("local dashboard", () => {
       expect(help).not.toContain("F6");
       expect(help).toContain("Ctrl+G");
       expect(help).toContain("Ctrl+Q");
-      expect(help).toContain("Close… Room, Project or All");
+      expect(help).toContain(width < 85 ? "Close… Agent, Room, Project or All" : "Close agents or rooms");
       expect(help).toContain("Detach");
       expect(help).not.toContain("Shift+C");
       expect(help).not.toContain("Stop room and exit");
@@ -252,11 +258,11 @@ describe("local dashboard", () => {
     const view = { rooms: [room()], room: 0, unit: 29, note: "", warnings: [] };
     const screen = Bun.stripANSI(renderDashboard(view, 100, 25));
     expect(screen).toContain("demo / main");
-    expect(screen).toContain("› client-30");
-    expect(screen).toContain("Check inbox");
+    expect(screen).toMatch(/▌○ client-30 .* •2 /);
+    expect(screen).toContain("Ask it to check its inbox");
     expect(screen).toContain("2 unread");
     expect(screen).not.toContain("client-10");
-    expect(Bun.stripANSI(renderDashboard(view, 45, 12))).toContain("› client-30");
+    expect(Bun.stripANSI(renderDashboard(view, 45, 12))).toContain("▌○ client-30");
     expect(Bun.stripANSI(renderDashboard(view, 30, 8))).toContain("Enlarge");
   });
 
@@ -276,7 +282,7 @@ describe("local dashboard", () => {
       expect(text).toContain("! " + unit.wake);
       expect(text.match(/100 unread/g)).toHaveLength(1);
       expect(text).not.toContain("Check inbox");
-      expect(frame).toContain(`38;2;${palette.accent};48;2;${palette.focus}m•100 !`);
+      expect(frame).toContain(`38;2;${palette.red};48;2;${palette.focus}m •100 !`);
       const sidebar = roomSidebar(current, unit.id, width, height).frame;
       expect(Bun.stringWidth(Bun.stripANSI(sidebar))).toBe(sidebarWidth(width) * height);
       expect(Bun.stripANSI(sidebar)).toMatch(/30 +•100 !/);
@@ -291,6 +297,276 @@ describe("local dashboard", () => {
     expect(Bun.stripANSI(renderDashboard(view, 100, 25))).toContain("! " + unit.wake);
     unit.wake = "";
     expect(Bun.stripANSI(renderDashboard(view, 100, 25))).not.toContain("paused:");
+  });
+
+  const at = (text: string, width: number, y: number) => text.slice((y - 1) * width, y * width);
+
+  /** Three agents: the driver at work, a reviewer with a question, an idle one. */
+  function team(): RoomView {
+    const current = { ...room(), goal: "Make retries safe", driver: "claude" };
+    current.units = ["claude", "codex", "agy"].map((id, i) => ({ ...current.units[i], id, client: id, status: "Update from " + id }));
+    Object.assign(current.units[0], { state: "working", stateAt: Date.now() - 180_000 });
+    Object.assign(current.units[1], { state: "asking", stateAt: Date.now() - 120_000, role: "reviewer", task: "Review the retry path" });
+    current.units[2].state = "idle";
+    current.sessions = current.units.map((unit, i) => ({ id: unit.id, pid: i + 1, socket: `/tmp/abg-${unit.id}/pty`, mode: "terminal" as const }));
+    return current;
+  }
+
+  test("a wide window shows the selected agent and its terminal next to the list, and all actions are where they appear", () => {
+    const lines = ["\x1b]52;c;XYZ\x07one", "", "─".repeat(300), "two\x1b[2J", "● " + "word ".repeat(60) + "last-word"];
+    const view = { rooms: [team()], room: 0, unit: 0, note: "", warnings: [], screen: { socket: "/tmp/abg-claude/pty", lines } };
+    const targets: DashboardTarget[] = [];
+    for (const [width, height] of [[160, 24], [222, 67], [308, 41]]) {
+      const raw = renderDashboard(view, width, height, targets);
+      const text = Bun.stripANSI(raw);
+      expect(Bun.stringWidth(text)).toBe(width * height);
+      expect(raw).not.toContain("\x1b]52;");
+      expect(raw).not.toContain("\x1b[2J");
+      // Long rules shrink to the panel instead of filling it line by line.
+      expect(text.match(/─+/g)).toHaveLength(1);
+      expect(text).toContain("1 needs you, 1 working, 1 idle");
+      expect(text).toMatch(/ {4}(word )*last-word/);
+      const labels = { r: "R Rename", g: "G Change objective", "+": "+ Add agent", l: "L Label", p: "P Permissions", x: "X Stop", q: "Q Detach" };
+      for (const [key, label] of Object.entries(labels)) {
+        const hits = targets.filter(t => "key" in t && t.key === key);
+        expect(hits.map(hit => at(text, width, hit.y).slice(hit.x - 1, hit.x - 1 + hit.width))).toEqual([label]);
+      }
+      // The driver cannot be made driver again. Its view opens like Enter.
+      expect(targets.some(t => "key" in t && t.key === "d")).toBeFalse();
+      const panes = targets.filter(t => "key" in t && t.key === "\r" && t.y < height - 1);
+      expect(at(text, width, panes[0].y)).toContain("Terminal");
+      expect(panes.every(hit => hit.x > width / 3 && hit.x + hit.width - 1 <= width)).toBeTrue();
+    }
+    // Another agent's screen never appears under this name, also when an agent
+    // with the same ID takes its place while help is open.
+    expect(Bun.stripANSI(renderDashboard({ ...view, unit: 2 }, 222, 67))).not.toContain("last-word");
+    const other = team();
+    other.sessions[0].socket = "/tmp/abg-other/pty";
+    expect(Bun.stripANSI(renderDashboard({ ...view, help: true }, 222, 67))).toContain("last-word");
+    expect(Bun.stripANSI(renderDashboard({ ...view, rooms: [other], help: true }, 222, 67))).not.toContain("last-word");
+  });
+
+  test("whatever takes a click is drawn there, at every size and in every state", () => {
+    const labels: Record<string, string> = { r: "R Rename", l: "L Label", p: "P Permissions", d: "D Make driver", x: "X ",
+      "+": "+ Add agent", n: "N New", q: "Q Detach", c: "C Close", "?": "?" };
+    const stopped = team();
+    stopped.units = [];
+    stopped.stopped = ["claude", "codex", "agy"].map(id => ({ ...team().units[0], id, client: id, status: "",
+      stopped: { id, command: id, mode: "terminal" as const } }));
+    const peer = { ...team(), name: "review", dir: "/state/review" };
+    const long = team();
+    long.units[1].wake = "stalled: 3 unread after 3 reminders";
+    long.units[1].capabilities = ["one", "two", "three", "four"];
+    const warnings = ["Room review works on the same files: src/a.ts", "codex there: Review"];
+    for (const current of [team(), stopped, long, room()]) for (const unit of [0, 1]) {
+      for (const extra of [{}, { note: "Something happened." }, { prompt: { label: "New room name", value: "x" } }]) {
+        const view = { rooms: [current, peer], room: 0, unit, note: "", warnings, ...extra };
+        for (const width of [45, 60, 84, 85, 120, 159, 160, 222]) for (const height of [12, 13, 17, 18, 24, 30, 45]) {
+          const targets: DashboardTarget[] = [];
+          const text = Bun.stripANSI(renderDashboard(view, width, height, targets));
+          expect(text.length).toBe(width * height);
+          for (const hit of targets) {
+            const drawn = at(text, width, hit.y).slice(hit.x - 1, hit.x - 1 + hit.width);
+            expect(drawn).toHaveLength(hit.width);
+            if ("key" in hit && labels[hit.key]) expect(drawn).toStartWith(labels[hit.key]);
+            if ("close" in hit) expect(drawn).toBe(" × ");
+            // No two targets may claim one place.
+            expect(targets.filter(t => t.y === hit.y && t.x < hit.x + hit.width && hit.x < t.x + t.width).length)
+              .toBe("key" in hit && /^\x1b\[/.test(hit.key) ? 2 : 1);
+          }
+        }
+      }
+    }
+  });
+
+  test("wide and joined characters keep every row at the window's width", () => {
+    const current = team();
+    current.labels = new Map([["claude", "⚙️⚙️⚙️ The build coordinator for staging"], ["codex", "👩‍👩‍👧 レビュー担当のエージェント"]]);
+    current.units[0].status = "日本語のステータス ".repeat(20);
+    current.goal = "⚙️ 目標 ".repeat(30);
+    const view = { rooms: [current], room: 0, unit: 0, note: "", warnings: ["⚙️⚙️ " + "変更 ".repeat(80)] };
+    for (const [width, height] of [[45, 12], [80, 24], [140, 36], [222, 67], [308, 41]]) {
+      const rows = renderDashboard(view, width, height).split(/\x1b\[\d+;1H/).slice(1);
+      expect(rows.map(row => Bun.stringWidth(Bun.stripANSI(row)))).toEqual(Array(height).fill(width));
+      const sidebar = roomSidebar(current, "claude", width, height).frame.split(/\x1b\[\d+;1H/).slice(1);
+      expect(new Set(sidebar.map(row => Bun.stringWidth(Bun.stripANSI(row))))).toEqual(new Set([sidebarWidth(width)]));
+    }
+  });
+
+  test("the terminal view takes the slack out of a layout and never out of text", () => {
+    const name = "path/to/________" + "a".repeat(80);
+    const lines = ["Delete " + name + "?", "x====y " + "b".repeat(90), "=".repeat(200), "│ left" + " ".repeat(180) + "right │"];
+    const view = { rooms: [team()], room: 0, unit: 0, note: "", warnings: [], screen: { socket: "/tmp/abg-claude/pty", lines } };
+    const text = Bun.stripANSI(renderDashboard(view, 160, 45));
+    const shown = Array.from({ length: 45 }, (_, y) => at(text, 160, y + 1).slice(100).trim()).join("");
+    expect(shown).toContain(name);
+    expect(shown).toContain("x====y");
+    expect(text.match(/={8,}/g)).toHaveLength(1);
+    expect(text).toMatch(/│ left +right │/);
+  });
+
+  test("the quiet counts give way to the action beside them", () => {
+    const current = team();
+    const more = ["not started", "idle", "working", "asking"] as const;
+    current.units.push(...more.map((state, i) => ({ ...current.units[2], id: "agy-" + (i + 2), state })));
+    current.stopped = [{ ...current.units[2], id: "codex-2", stopped: { id: "codex-2", command: "codex", mode: "terminal" } }];
+    const screen = (width: number) => Bun.stripANSI(renderDashboard({ rooms: [current], room: 0, unit: 0, note: "", warnings: [] }, width, 67));
+    expect(screen(150)).toMatch(/Agents  2 need you, 2 working, 2 idle, 1 not started, 1 stopped +\+ Add agent/);
+    for (const width of [70, 160, 222]) expect(screen(width)).toMatch(/Agents  2 need you, 2 working[^+]* \+ Add agent/);
+  });
+
+  test("unopened agents are not idle, and late mail is not a failure", () => {
+    const current = team();
+    for (const unit of current.units) unit.state = "not started";
+    const view = { rooms: [current], room: 0, unit: 0, note: "", warnings: [] };
+    const screen = () => renderDashboard(view, 222, 40);
+    expect(Bun.stripANSI(screen())).toContain("3 not started");
+    expect(Bun.stripANSI(screen())).not.toContain("idle");
+    Object.assign(current.units[1], { state: "working", unread: 1, wake: "waiting 3m: 1 unread, turn in progress or interrupted" });
+    expect(Bun.stripANSI(screen())).toContain("1 unread, waiting");
+    expect(screen()).not.toContain("38;2;" + palette.red);
+    current.units[1].wake = "stalled: 1 unread after 3 reminders";
+    expect(Bun.stripANSI(screen())).toContain("1 unread, not delivered");
+    expect(Bun.stripANSI(screen())).toContain("1 with undelivered mail");
+    expect(screen()).toContain("38;2;" + palette.red);
+  });
+
+  test("only what waits for the operator is solid amber, and its question takes the space of the details", () => {
+    const question = Array.from({ length: 40 }, (_, i) => "question " + i);
+    const view = { rooms: [team()], room: 0, unit: 1, note: "", warnings: [], screen: { socket: "/tmp/abg-codex/pty", lines: question } };
+    const amber = `48;2;${palette.amber}m`;
+    for (const [width, height, note] of [[222, 67, ""], [140, 32, ""], [140, 32, "Something happened."], [100, 30, "Something happened."]] as const) {
+      view.note = note;
+      const frame = renderDashboard(view, width, height);
+      const text = Bun.stripANSI(frame);
+      expect(text).toContain(height > 40 ? " Needs you 2m " : "Needs you");
+      expect(text).toContain("Waiting for your answer");
+      expect(text).toContain("Enter Answer");
+      expect(text).toContain("question 39");
+      expect(frame).toContain(amber);
+      view.rooms[0].units[1].state = "idle";
+      expect(renderDashboard(view, width, height)).not.toContain(amber);
+      view.rooms[0].units[1].state = "asking";
+    }
+    const { frame } = roomSidebar(view.rooms[0], "claude", 120, 30);
+    expect(frame.split(amber)).toHaveLength(2);
+    expect(Bun.stripANSI(frame)).toContain(" Needs you ");
+  });
+
+  test("the agent list stays in place while the selection moves", () => {
+    const current = team();
+    current.units[1].capabilities = ["one", "two", "three"];
+    current.units[2].status = "";
+    for (const [width, height] of [[80, 24], [100, 26], [120, 30], [140, 36], [222, 67]]) {
+      const tops = current.units.map((_, unit) => {
+        const targets: DashboardTarget[] = [];
+        renderDashboard({ rooms: [current], room: 0, unit, note: "", warnings: [] }, width, height, targets);
+        return targets.filter(t => "unit" in t).map(t => t.y).join();
+      });
+      expect(new Set(tops).size).toBe(1);
+    }
+  });
+
+  test("agents that don't fit are counted, and the list comes before the details", () => {
+    const view = { rooms: [room()], room: 0, unit: 14, note: "", warnings: [] };
+    for (const [width, height] of [[80, 24], [130, 30], [222, 30]]) {
+      const targets: DashboardTarget[] = [];
+      const text = Bun.stripANSI(renderDashboard(view, width, height, targets));
+      const shown = targets.filter(t => "unit" in t).map(t => t.unit);
+      expect(shown).toContain(14);
+      expect(text).toContain(`${shown[0] ? shown[0] + " more above, " : ""}${29 - shown.at(-1)!} more below`);
+      expect(Bun.stringWidth(text)).toBe(width * height);
+    }
+    const six = { ...room(), units: room().units.slice(0, 6) };
+    six.units[0].capabilities = ["one", "two", "three"];
+    for (const note of ["", "Something happened."]) {
+      const text = Bun.stripANSI(renderDashboard({ ...view, note, rooms: [six], unit: 0 }, 80, 24));
+      for (const { id } of six.units) expect(text).toContain(id);
+      expect(text).not.toContain(" more ");
+    }
+  });
+
+  test("the standing note about full access takes one line and no question away", () => {
+    const before = process.env.AGENTBRIDGE_SAFE;
+    process.env.AGENTBRIDGE_SAFE = "0";
+    try {
+      const question = Array.from({ length: 40 }, (_, i) => "question " + i);
+      const view = { rooms: [team()], room: 0, unit: 1, note: "", warnings: [], screen: { socket: "/tmp/abg-codex/pty", lines: question } };
+      for (const [width, height] of [[140, 32], [222, 67], [45, 12], [80, 17]]) {
+        const text = Bun.stripANSI(renderDashboard(view, width, height));
+        expect(text).toHaveLength(width * height);
+        const y = height - (height >= 18 ? 3 : 1);
+        expect(at(text, width, y).trim()).toStartWith("AGENTBRIDGE_SAFE=0: new agents");
+        if (height > 24) expect(text).toContain("question 39");
+      }
+    } finally {
+      if (before === undefined) delete process.env.AGENTBRIDGE_SAFE;
+      else process.env.AGENTBRIDGE_SAFE = before;
+    }
+  });
+
+  test("a status that the list cuts is shown in full with the agent", () => {
+    const current = team();
+    for (const [width, repeats] of [[100, 11], [222, 16]]) {
+      current.units[0].status = "Checking the parser. ".repeat(repeats) + "Tail.";
+      const text = Bun.stripANSI(renderDashboard({ rooms: [current], room: 0, unit: 0, note: "", warnings: [] }, width, 60));
+      expect(text).toContain("Update ");
+      expect(text).toContain("Tail.");
+    }
+    current.units[0].status = "Short";
+    expect(Bun.stripANSI(renderDashboard({ rooms: [current], room: 0, unit: 0, note: "", warnings: [] }, 222, 60)).match(/Short/g)).toHaveLength(1);
+  });
+
+  test("questions and help open over a dimmed dashboard that takes no clicks", () => {
+    const current = team();
+    const view = { rooms: [current], room: 0, unit: 1, note: "", warnings: [] };
+    const confirmation = closeRequest("agent", current, "codex", [current])!;
+    const targets: DashboardTarget[] = [];
+    for (const extra of [{ confirmation }, { help: true }]) {
+      const frame = renderDashboard({ ...view, ...extra }, 222, 67, targets);
+      expect(Bun.stripANSI(frame)).toContain("Make retries safe");
+      // The question's own chip and headline stay out of the picture.
+      expect(frame).not.toContain(`48;2;${palette.amber}m`);
+      expect(targets.every(t => "scope" in t || "key" in t && t.y === 66)).toBeTrue();
+    }
+    const menu = Bun.stripANSI(renderDashboard({ ...view, confirmation }, 222, 67, targets));
+    expect(menu).toContain("Stop codex?");
+    expect(targets.filter(t => "scope" in t)).toHaveLength(4);
+    const small = Bun.stripANSI(renderDashboard({ ...view, confirmation }, 80, 24, targets));
+    expect(small).not.toContain("Make retries safe");
+    expect(Bun.stringWidth(small)).toBe(80 * 24);
+    // No shortcut is cut at the narrowest width with two columns.
+    expect(Bun.stripANSI(renderDashboard({ ...view, help: true }, 85, 24))).not.toMatch(/(?<!Close)…/);
+  });
+
+  test("a choice for one agent never falls on its replacement or on the room", () => {
+    const session = (id: string, pid = 1) => ({ id, pid, socket: `/tmp/abg-${id}-${pid}/pty`, mode: "terminal" as const });
+    const shown = { ...room(), sessions: [session("client-1"), session("client-2")] };
+    const now = (...sessions: RoomView["sessions"]) => [{ ...shown, sessions }];
+    const same = closeRequest("agent", shown, "client-2", now(session("client-1"), session("client-2")))!;
+    expect(same.agent!.id).toBe("client-2");
+    expect(choices(same)).toEqual(["agent", "room", "project", "all"]);
+    // It exited, another agent took its ID, or it runs in a terminal of its own.
+    expect(closeRequest("agent", shown, "client-2", now(session("client-1")))).toBeUndefined();
+    expect(closeRequest("agent", shown, "client-2", now(session("client-1"), session("client-2", 2)))).toBeUndefined();
+    expect(closeRequest("agent", shown, "client-3", now(session("client-1")))).toBeUndefined();
+    // The menu itself opens on the room whatever happened to an agent.
+    expect(closeRequest("room", shown, "client-2", now(session("client-1")))!.action).toBe("room");
+    expect(closeRequest("room", shown, "client-2", [])).toBeUndefined();
+  });
+
+  test("the menu says what a stop costs, and every row with an × names a running agent", () => {
+    const current = room();
+    current.sessions = [{ id: "client-1", pid: 1, socket: "/tmp/abg-1/pty", mode: "terminal" }];
+    Object.assign(current.units[0], { task: "Check\x1b[2J parser", unread: 3 });
+    current.labels = new Map([["client-1", "Parser\x1b]52;c;XYZ\x07"]]);
+    const request = closeRequest("agent", current, "client-1", [current])!;
+    const menu = renderCloseMenu(request, 80, 24, []);
+    expect(Bun.stripANSI(menu)).toContain("Drops its assignment, 3 unread messages and the driver role.");
+    expect(menu).not.toContain("\x1b[2J");
+    expect(menu).not.toContain("\x1b]52;");
+    const { stops } = roomSidebar(current, "client-1", 120, 30);
+    expect(new Set(stops.values())).toEqual(new Set(["client-1"]));
   });
 
   test("statuses, goals and incoming filenames cannot inject terminal commands", () => {

@@ -6,12 +6,26 @@ import { randomUUID } from "node:crypto";
 import { Terminal } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { atomicWriteJson } from "../atomic-json";
+import { launchAccess } from "../cli/max-permissions";
+import { watchActivity, watchDialogs } from "./activity";
 import { assignmentPrompt, BUILTINS, clientArgs, clientEnv, kickoff, type Room } from "./clients";
-import { interactiveArgs, recoverConversation, type Conversation } from "./conversations";
+import { codexReset, interactiveArgs, recoverConversation, type Conversation } from "./conversations";
 import { watchInbox } from "./inbox-wake";
 import { isConversationId, TeamStore } from "./store";
 import { historyEnd, recent, scrollback, trackDisplayModes } from "./pane";
 import type { Launch, Session } from "./sessions";
+
+/** The end of what a client shows, as plain text for the dashboard. Reading it
+ * changes nothing for the client, its size or the operator who has it open. */
+function lastLines(screen: Terminal, count: number) {
+  const buffer = screen.buffer.active;
+  const lines: string[] = [];
+  for (let y = buffer.length - 1; y >= 0 && lines.length < Math.min(count || 0, 200); y--) {
+    const line = buffer.getLine(y)?.translateToString(true) ?? "";
+    if (line || lines.length) lines.push(line);
+  }
+  return lines.reverse();
+}
 
 // xterm processes writes in order, asynchronously. Output arriving after this
 // barrier is not part of the snapshot, even if its callback hasn't run yet.
@@ -83,6 +97,8 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
   const prompt = assigned
     ? assignmentPrompt(client)
     : spec.kickoff ? kickoff(client, spec.kickoff === "driver") : undefined;
+  const activity = watchActivity(state => store.setState(session, state));
+  watchDialogs(client, screen, activity.ask);
   const unread = () => store.unread(session);
   // A launch prompt already covers the mail that is waiting now.
   const launched = prompt ? unread() : undefined;
@@ -92,6 +108,7 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
       cols: screen.cols, rows: screen.rows, name: "xterm-256color",
       data(_, bytes) {
         const chunk = Buffer.from(bytes);
+        activity.output();
         screen.write(chunk);
         forward?.(chunk);
       },
@@ -107,6 +124,7 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
   let stopping = false;
   screen.onData(reply => { if (!viewer && !tty.closed) tty.write(reply); });
   void proc.exited.then(() => {
+    activity.stop();
     wake?.stop();
     viewer?.end();
     tty.close();
@@ -116,11 +134,17 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
   return {
     stop() {
       stopping = true;
+      activity.stop();
       wake?.stop();
       void stopClient(proc).then(finish);
     },
     connect(socket: Socket, op: string, width: number, height: number, detail?: string, depth?: string) {
-      if (op === "inbox" && wake) return wake.listen(socket, detail === "turn");
+      if (op === "inbox" && wake) {
+        if (detail !== "turn") activity.done();
+        return wake.listen(socket, detail === "turn");
+      }
+      if (op === "ask") activity.ask(true);
+      if (op === "peek") return socket.end(lastLines(screen, width).join("\n"));
       if (op !== "open" && op !== "resize") return socket.end();
       if ((screen.cols !== width || screen.rows !== height)
         && Number.isInteger(width) && width > 1 && width < 1000 && Number.isInteger(height) && height > 1 && height < 500) {
@@ -143,9 +167,10 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
           + (display.sgrMouse ? "\x1b[?1006h" : "")
           + (depth === undefined ? "" : historyEnd(Math.max(0, screen.buffer.normal.baseY - lines)));
       });
-      socket.on("data", data => {
+      socket.on("data", (data: Buffer) => {
         if (viewer !== socket || tty.closed) return;
         wake?.input();
+        activity.input(data);
         tty.write(data);
       });
       socket.once("close", () => {
@@ -162,6 +187,7 @@ function interactive(spec: Launch, room: Room, finish: () => void, chat: Convers
 // terminal owner watches this same session for follow-ups.
 function onFirstUse(spec: Launch, room: Room, finish: () => void, chat: Conversation, store: TeamStore, session: string) {
   let running: ReturnType<typeof interactive> | undefined;
+  store.setState(session, "not started", true);
   const start = (open: boolean) => {
     if (running) return running;
     const assigned = store.hasPendingWork(session);
@@ -196,13 +222,14 @@ function background(spec: Launch, room: Room, finish: () => void, chat: Conversa
   let active: Bun.Subprocess | undefined;
   let previous = 0;
   let conversation = chat.resume;
-  const nativeArgs = clientArgs(client, spec.args, undefined, undefined, room);
+  const nativeArgs = clientArgs(client, [...(chat.reset ?? []), ...spec.args], undefined, undefined, room);
+  store.setState(session, "idle", true);
   const tick = async () => {
     if (stopping || active) return;
     const message = store.latestMessageId(session);
     if (!message || message <= previous) return;
     previous = message;
-    const prompt = kickoff(client, false) + " Report your findings to the driver via the team channel before finishing.";
+    const prompt = kickoff(client, false) + " Send findings to the driver and answers to whoever asked via the team channel before finishing.";
     const args = [...nativeArgs];
     let candidate: string | undefined;
     if (client === "claude") {
@@ -217,6 +244,7 @@ function background(spec: Launch, room: Room, finish: () => void, chat: Conversa
     }
     const proc = Bun.spawn([path, ...args], { cwd: spec.cwd, env: room.env, detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
     active = proc;
+    store.setState(session, "working", true);
     // Both streaming clients identify the conversation in the first event.
     // Save it before the turn ends, even if the worker is later interrupted.
     if (candidate && !conversation) chat.remember(candidate);
@@ -243,6 +271,7 @@ function background(spec: Launch, room: Room, finish: () => void, chat: Conversa
     const code = await proc.exited;
     active = undefined;
     if (stopping) return;
+    store.setState(session, "idle", true);
     if (candidate && code === 0) conversation = candidate;
     if (code !== 0 || store.latestMessageId(session) === message) {
       store.update(session, code ? `Native turn exited (${code}). Check login and permissions.` : "Inbox still pending. Check client access.");
@@ -313,7 +342,7 @@ export async function runTerminal() {
       socket.pause();
       socket.off("data", handshake);
       if (i + 1 < data.length) socket.unshift(data.subarray(i + 1));
-      // "open COLS ROWS [history [LINES]]", "resize COLS ROWS", "inbox [turn]" or "stop".
+      // "open COLS ROWS [history [LINES]]", "resize COLS ROWS", "peek LINES", "inbox [turn]", "ask" or "stop".
       const [op, cols, rows, option, depth] = header.split(" ");
       if (op === "stop") {
         waiting.add(socket);
@@ -326,6 +355,8 @@ export async function runTerminal() {
   });
   try {
     const id = spec.chatKey && store.bindConversation(unit.session, spec.chatKey, spec.cwd);
+    const access = launchAccess(client, spec.args, env);
+    store.setAccess(unit.session, access);
     let published = false;
     const chat: Conversation = {
       resume: recoverConversation(client, spec.cwd, id, env, spec.project),
@@ -336,6 +367,9 @@ export async function runTerminal() {
         if (published) atomicWriteJson(file, record, { mode: 0o600 });
       },
     };
+    if (client === "codex" && chat.resume && access !== "full") {
+      chat.reset = await codexReset(spec.path, chat.resume, { cwd: spec.cwd, project: spec.project, env });
+    }
     if (spec.reopening) record.recovery = chat.resume ? "resume" : "fresh";
     const defer = spec.defer && !chat.resume;
     if (spec.kickoff === "driver") store.claim(unit.session);

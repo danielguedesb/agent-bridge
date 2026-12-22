@@ -4,7 +4,9 @@ A room lets other people place text in an agent's conversation. An authenticated
 
 ## Client permissions
 
-Clients keep their own permission settings by default. Setting `AGENTBRIDGE_SAFE=0` requests `--dangerously-skip-permissions` for Claude Code and agy, or `--yolo` for Codex. These flags can allow commands and file edits without approval. Use `--safe` to suppress the wrapper override for one launch. Explicit native permission flags still apply. Check each client's settings before joining a shared room.
+Clients keep their own permission settings by default. Setting `AGENTBRIDGE_SAFE=0` requests `--dangerously-skip-permissions` for Claude Code and agy, or `--yolo` for Codex. These flags can allow commands and file edits without approval. Use `--safe` to suppress the wrapper override for one launch. In a local room, **P** [limits one agent](LOCAL-ROOMS.md#permissions-per-agent) to its client's own permissions on every launch. Explicit native permission flags still apply. Check each client's settings before joining a shared room.
+
+In a local room, an agent can ask a teammate to use a connector or login that only the teammate has. The teammate acts under its own client's permissions, so with full access nobody asks you first. [Limit](LOCAL-ROOMS.md#permissions-per-agent) the agents that hold sensitive connectors.
 
 Use a workspace and account with only the access needed for the task. Retain human approval for destructive changes, installation, changes to access controls and external transmission. Keep secrets and production credentials away from clients acting on room text.
 

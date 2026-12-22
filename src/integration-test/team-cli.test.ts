@@ -254,7 +254,10 @@ exec sleep 30
       run(["team", "handoff", second.id, "Ready"], a);
       expect(run(["team", "accept"], b).driver).toBe("agy-2");
       expect(() => run(["team", "driver", first.id], a)).toThrow("operator");
-      expect(() => run(["team", "goal", "Override"], b)).toThrow("operator");
+      expect(() => run(["team", "goal", "Override"], a)).toThrow("Only the current driver");
+      // The driver rewords the goal. Its team keeps the work that it has.
+      expect(run(["team", "goal", "Fix checkout and its error text"], b)).toMatchObject({ goal: "Fix checkout and its error text" });
+      expect(run(["team"], b)).toMatchObject({ goalUpdate: { by: second.id }, units: [{}, { files: ["tests"] }] });
       expect(() => run(["team", "--room", "elsewhere"], a)).toThrow("own session");
       expect(run(["team", "--room", "fix", "driver", first.id]).driver).toBe("agy");
       store.leave(first.session);

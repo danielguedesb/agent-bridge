@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Terminal } from "@xterm/headless";
+import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { encodeClaudeProjectDir } from "../claude-session";
 import { isProcessAlive } from "../process-lifecycle";
 import { listWorkspaces } from "../team/workspace";
 import { labelSeat, savedTeam } from "../team/lineup";
-import { createConnection } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { historyEnd } from "../team/pane";
-import { attach, resize, sessions, stopSessions } from "../team/sessions";
+import { palette } from "../team/room-sidebar";
+import { attach, peek, resize, sessions, stopSessions } from "../team/sessions";
 import { TeamStore } from "../team/store";
 
 const cli = join(import.meta.dir, "..", "cli.ts");
@@ -55,6 +57,11 @@ function transcript(...parts: string[]) {
   const file = join(dir, ...parts);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, "{}\n");
+  return file;
+}
+
+function codexTurn(sandbox: string) {
+  return JSON.stringify({ type: "turn_context", payload: { sandbox_policy: { type: sandbox } } }) + "\n";
 }
 
 function nativeArgs(id: string) {
@@ -175,7 +182,12 @@ done
     const tty = view.terminal!;
     const lines = () => Array.from({ length: rows }, (_, y) =>
       screen.buffer.active.getLine(y)!.translateToString(true));
-    const visible = (text: string) => waitFor(() => lines().some(line => line.includes(text)), text);
+    // The dashboard shows the end of the selected agent's terminal, too. Its
+    // output only counts as open without the dashboard's or a menu's actions.
+    const visible = (text: string) => waitFor(() => {
+      const now = lines();
+      return now.some(line => line.includes(text)) && !(text.startsWith("ready-") && now.some(line => /Q Detach|Esc Cancel/.test(line)));
+    }, text);
     async function click(text: string, split = false, offset = 0) {
       await visible(text);
       const current = lines();
@@ -188,8 +200,8 @@ done
     }
     async function requestClose(key: "c" | "C" | "\x11" = "\x11") {
       tty.write(key);
-      await visible("› Room");
-      await visible("Close…");
+      await visible("▌  Room");
+      await visible("Close room ");
       await visible("Project");
       await visible("All");
       await visible("Esc Cancel");
@@ -197,7 +209,7 @@ done
     }
     async function requestForget() {
       tty.write("\x1b[3~");
-      await visible("Forget room?");
+      await visible("Forget room main?");
       await visible("Esc Cancel");
       await visible("Enter Confirm");
     }
@@ -247,7 +259,7 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
       await visible("/ tests");
       expect(sessions(selected.dir)).toEqual(original);
       await requestClose();
-      await visible("2 managed agents");
+      await visible("Stops 2 agents");
       tty.write("\r");
       await visible("/ main");
       expect(listWorkspaces(root).find(r => r.dir === selected.dir)?.closed).toBeTrue();
@@ -277,7 +289,7 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
       tty.write("unfinished");
       await visible("unfinished▌");
       await requestClose();
-      await visible("1 managed agent");
+      await visible("Stops 1 agent ");
       tty.write("\x1b");
       await visible("unfinished▌");
       tty.write("\x1b");
@@ -294,7 +306,7 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
     try {
       await visible("/ main");
       await requestClose();
-      await visible("1 managed agent");
+      await visible("Stops 1 agent ");
       await command("add", "probe", "--detach");
       const current = sessions(room.dir);
       expect(current).toHaveLength(2);
@@ -302,11 +314,11 @@ exec cat > "$HOME/$AGENTBRIDGE_UNIT.input"
       await visible("The room changed");
       expect(sessions(room.dir)).toEqual(current);
       await click("probe-2");
-      await visible("› probe-2");
+      await visible("▌○ probe-2");
       await click("Enter Open");
       await visible("ready-probe-2");
       await requestClose();
-      await visible("2 managed agents");
+      await visible("Stops 2 agents");
       tty.write("\r");
       await visible("No open rooms.");
       expect(sessions(room.dir)).toHaveLength(0);
@@ -338,7 +350,7 @@ wait
     const fullScreen = () => waitFor(() => lines().includes("ready-probe-2!"), "full-screen probe-2");
     try {
       await click("probe-2");
-      await visible("› probe-2");
+      await visible("▌○ probe-2");
       await click("Enter Open");
       await visible("ready-probe-2!");
       await requestClose();
@@ -393,21 +405,175 @@ wait
     await command("start", "probe", "probe", "--detach");
     const room = listWorkspaces(root)[0];
     const peer = sessions(room.dir).find(session => session.id === "probe")!;
+    // Two copies of one command differ by key, also when an ID is used again.
+    const keys = savedTeam(room).map(seat => seat.chatKey);
+    expect(keys.every(Boolean) && keys[0] !== keys[1]).toBe(true);
+    const store = new TeamStore(room.dir);
     const { click, visible, tty, detach, dispose } = attachDashboard();
     try {
       await click("probe-2");
-      await visible("› probe-2");
+      await visible("▌○ probe-2");
       tty.write("X");
-      await visible("Stop probe-2? Type yes");
-      tty.write("yes");
-      await visible("› yes▌");
+      await visible("▌  Agent     probe-2");
+      await visible("It has no assignment and no unread mail.");
+      // Another terminal can make it the driver while the question is open.
+      const db = new Database(join(room.dir, "team.sqlite"), { readonly: true });
+      const { session } = db.query<{ session: string }, []>("SELECT session FROM units WHERE id = 'probe-2'").get()!;
+      db.close();
+      store.claim(session, "Ship it");
+      await visible("Drops the driver role.");
       tty.write("\r");
       await waitFor(() => sessions(room.dir).length === 1, "selected agent to stop");
-      await visible("Q Detach");
+      await visible("probe-2 stopped.");
+      expect(sessions(room.dir)).toEqual([peer]);
+      // It stays in the list, where Enter starts it alone and X removes it.
+      await visible("▌· probe-2");
+      tty.write("\r");
+      await visible("ready-probe-2");
+      expect(sessions(room.dir)).toHaveLength(2);
+      await click("×", false, 0);
+      await visible("▌  Agent     probe");
+      await click("Esc Cancel");
+      await visible("ready-probe-2");
+      tty.write("\x07");
+      await visible("▌○ probe-2");
+      tty.write("x");
+      await visible("▌  Agent     probe-2");
+      tty.write("\r");
+      await visible("▌· probe-2");
+      tty.write("x");
+      await visible("Remove probe-2 from the room?");
+      tty.write("\r");
+      await visible("probe-2 left the room.");
+      expect(savedTeam(room).map(seat => seat.id)).toEqual(["probe"]);
       await detach();
       expect(sessions(room.dir)).toEqual([peer]);
-    } finally { dispose(); }
+      // A new agent with the old ID is not the one that was removed.
+      await command("add", "probe", "--detach");
+      expect(savedTeam(room)[1]).toMatchObject({ id: "probe-2", command: "probe" });
+      expect(keys).not.toContain(savedTeam(room)[1].chatKey);
+    } finally { store.close(); dispose(); }
   }, 10000);
+
+  test("P limits one agent to its own permissions, the room remembers it and its peer keeps full access", async () => {
+    stubInteractiveClients();
+    env.AGENTBRIDGE_SAFE = "0";
+    const full = "--dangerously-skip-permissions";
+    await command("start", "claude", "claude", "--detach");
+    const room = listWorkspaces(root)[0];
+    const starts = (id: string) => {
+      const file = join(dir, id + ".starts");
+      return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0;
+    };
+    await waitFor(() => starts("claude") === 1, "first launch");
+    expect(nativeArgs("claude")).toContain(full);
+    const peer = sessions(room.dir).find(session => session.id === "claude-2")!;
+    const { visible, tty, detach, dispose } = attachDashboard();
+    try {
+      await visible("▌○ claude ");
+      tty.write("p");
+      await visible("Limit claude to its own permissions?");
+      tty.write("\x1b[B\r");
+      await visible("claude starts with the new permissions next time.");
+      expect(starts("claude")).toBe(1);
+      expect(savedTeam(room).map(seat => seat.safe)).toEqual([true, undefined]);
+      tty.write("p");
+      await visible("Lift the limit on claude?");
+      tty.write("\x1b[B\r");
+      await waitFor(() => !savedTeam(room)[0].safe, "limit lifted");
+      await visible("Q Detach");
+      tty.write("P");
+      await visible("Limit claude to its own permissions?");
+      tty.write("\r");
+      await visible("claude restarted.");
+      await waitFor(() => starts("claude") === 2, "limited launch");
+      expect(nativeArgs("claude")).not.toContain(full);
+      expect(sessions(room.dir)).toContainEqual(peer);
+      await detach();
+    } finally { dispose(); }
+
+    await command("stop");
+    await command("start", "--detach");
+    await waitFor(() => starts("claude") === 3, "launch after a room restart");
+    expect(nativeArgs("claude")).not.toContain(full);
+    const socket = attach(sessions(room.dir).find(session => session.id === "claude-2")!, () => {}, () => {}, 90, 25);
+    try {
+      await waitFor(() => starts("claude-2") > 0, "peer launch");
+      expect(nativeArgs("claude-2")).toContain(full);
+    } finally { socket.destroy(); }
+  }, 20000);
+
+  test("a Codex chat with full access reopens without it, also when an earlier launch never used the chat", async () => {
+    stubInteractiveClients();
+    // Record only real launches, and answer like Codex when asked for its settings.
+    const stub = join(dir, "bin", "codex");
+    writeFileSync(stub, readFileSync(stub, "utf8").replace("#!/bin/bash\n", `#!/bin/bash
+if [ "$1" = app-server ]; then
+  read -r a; read -r b; read -r c
+  echo '{"id":2,"result":{"config":{"sandbox_mode":"workspace-write"}}}'
+  exit
+fi
+`));
+    const id = crypto.randomUUID();
+    const chat = transcript(".codex", "sessions", `rollout-${id}.jsonl`);
+    writeFileSync(chat, codexTurn("danger-full-access"));
+    await command("start", "codex", "--detach");
+    const room = listWorkspaces(root)[0];
+    const store = new TeamStore(room.dir);
+    const own = 'sandbox_mode="workspace-write"';
+    const launch = async (safe?: string) => {
+      await command("stop");
+      rmSync(join(dir, "codex.starts"), { force: true });
+      if (safe) env.AGENTBRIDGE_SAFE = safe; else delete env.AGENTBRIDGE_SAFE;
+      await command("start", "--detach");
+      await waitFor(() => existsSync(join(dir, "codex.starts")), "Codex launch");
+      return nativeArgs("codex");
+    };
+    try {
+      const [record] = readdirSync(join(room.dir, "terminals"));
+      store.rememberConversation(record.replace(".json", ""), "codex", id);
+      const full = await launch("0");
+      expect(full).toContain("--yolo");
+      expect(full).not.toContain(own);
+      // Neither launch runs a turn, so the chat still holds full access.
+      for (let i = 0; i < 2; i++) {
+        const args = await launch();
+        expect(args).not.toContain("--yolo");
+        expect(args.slice(args.indexOf("resume")).filter(arg => arg !== "-c")).toEqual(["resume", 'approval_policy="on-request"', 'approvals_reviewer="user"', own, id]);
+      }
+      writeFileSync(chat, codexTurn("danger-full-access") + codexTurn("read-only"));
+      const kept = await launch();
+      expect(kept.slice(kept.indexOf("resume"))).toEqual(["resume", id]);
+    } finally { store.close(); }
+  }, 20000);
+
+  test("a double click opens a room or an agent, two slow clicks only select", async () => {
+    await command("start", "probe", "probe", "--detach");
+    await command("start", "--room", "tests", "probe", "--detach");
+    const { visible, lines, tty, click, detach, dispose } = attachDashboard();
+    try {
+      await visible("/ main");
+      await click("○ tests");
+      await visible("/ tests");
+      await Bun.sleep(450);
+      await click("○ tests");
+      await Bun.sleep(150);
+      expect(lines().join("\n")).toContain("Q Detach");
+      await Bun.sleep(450);
+      await click("○ main");
+      await click("○ main");
+      await visible("ready-probe");
+      expect(lines().join("\n")).not.toContain("Q Detach");
+      tty.write("\x07");
+      await visible("Q Detach");
+      await click("○ probe-2");
+      await click("○ probe-2");
+      await visible("ready-probe-2");
+      tty.write("\x07");
+      await visible("Q Detach");
+      await detach();
+    } finally { dispose(); }
+  }, 15000);
 
   test("Ctrl+S and Ctrl+A cycle in opposite directions and reach the agent in full screen", async () => {
     stubRawProbe();
@@ -451,9 +617,9 @@ wait
       tty.write("D");
       await visible("/ main");
       tty.write("\x1b[B");
-      await visible("› probe-2");
+      await visible("▌○ probe-2");
       tty.write("\x1b[A");
-      await visible("› probe ");
+      await visible("▌○ probe ");
       tty.write("\x1bOB\r");
       await visible("ready-probe-2");
       const arrows = "\x1bOA\x1bOB\x1bOC\x1bOD";
@@ -480,13 +646,13 @@ wait
       await visible("New room name");
       await click("Esc Cancel");
       await visible("N New room");
-      await click("    tests");
+      await click("· tests");
       await visible("Review navigation");
       await visible("Enter Reopen");
-      await click("    main");
+      await click("○ main");
       await visible("Enter Open");
       await click("probe-2");
-      await visible("› probe-2");
+      await visible("▌○ probe-2");
       await click("Enter Open");
       await visible("ready-probe-2");
       await click("←");
@@ -501,9 +667,9 @@ wait
       await click("+ Add agent");
       await visible("Agent command");
       tty.write("\x1b");
-      await visible("G Goal");
-      await click("G Goal");
-      await visible("Objective ›");
+      await visible("G Set objective");
+      await click("G Set objective");
+      await visible("New objective, clears assignments and mail ›");
       await click("Esc Cancel");
       await visible("? Help");
       await click("? Help");
@@ -525,8 +691,8 @@ wait
     const view = attachDashboard();
     const observer = attachDashboard();
     try {
-      await observer.visible("    review");
-      await view.click("    review");
+      await observer.visible("○ review");
+      await view.click("○ review");
       await view.visible("/ review");
       await view.requestClose("c");
       view.tty.write("\x1b");
@@ -536,7 +702,7 @@ wait
       await view.requestClose("c");
       view.tty.write("\r");
       await view.visible("/ main");
-      await waitFor(() => !observer.lines().some(l => l.includes("    review")), "room hidden in second dashboard");
+      await waitFor(() => !observer.lines().some(l => l.includes("○ review")), "room hidden in second dashboard");
       expect(sessions(review.dir)).toHaveLength(0);
       expect(sessions(main.dir)).toEqual(original);
       await command("start", "--room", "review", "--plan");
@@ -559,7 +725,7 @@ wait
       const resumed = JSON.parse(await command("start", "--room", "review", "--detach"));
       expect(resumed.goal).toBe("Audit changes");
       expect(names(resumed)).toEqual(["probe", "probe-2"]);
-      await observer.visible("    review");
+      await observer.visible("○ review");
       await observer.detach();
       await view.detach();
     } finally { view.dispose(); observer.dispose(); }
@@ -582,18 +748,18 @@ wait
     const view = attachDashboard();
     try {
       await view.visible("/ main");
-      await view.visible("    review");
+      await view.visible("○ review");
       await view.requestClose("C");
-      await view.visible("1 managed agent");
+      await view.visible("Stops 1 agent ");
       view.tty.write("\x1b[B");
-      await view.visible("› Project");
-      await view.visible("2 managed agents");
+      await view.visible("▌  Project");
+      await view.visible("Stops 2 agents");
       await view.click("Esc Cancel");
       await view.visible("Q Detach");
       expect(project.map(room => sessions(room.dir))).toEqual(agents);
       await view.requestClose("C");
       view.tty.write("\x1b[B");
-      await view.visible("› Project");
+      await view.visible("▌  Project");
       view.tty.write("\r");
       await view.visible("/ untouched");
       for (const room of project) expect(sessions(room.dir)).toHaveLength(0);
@@ -606,7 +772,7 @@ wait
     const reopened = attachDashboard();
     try {
       await reopened.visible("/ main");
-      await reopened.visible("    untouched");
+      await reopened.visible("○ untouched");
       expect(reopened.lines().join("\n")).not.toContain("review");
       await reopened.detach();
     } finally { reopened.dispose(); }
@@ -626,10 +792,10 @@ wait
     try {
       await view.visible("Q Detach");
       await view.click("C Close…");
-      await view.visible("› Room");
+      await view.visible("▌  Room");
       await view.click("All");
-      await view.visible("› All");
-      await view.visible("2 managed agents");
+      await view.visible("▌  All");
+      await view.visible("Stops 2 agents");
       inOtherProject("add", "probe");
       const active = rooms.map(room => sessions(room.dir));
       const lineups = rooms.map(savedTeam);
@@ -638,14 +804,14 @@ wait
       expect(rooms.map(room => sessions(room.dir))).toEqual(active);
       expect(listWorkspaces(root)).toEqual(rooms);
       await view.click("C Close…");
-      await view.visible("› Room");
+      await view.visible("▌  Room");
       view.tty.write("\x1b[B\x1b[B");
-      await view.visible("› All");
-      await view.visible("3 managed agents");
+      await view.visible("▌  All");
+      await view.visible("Stops 3 agents");
       view.tty.write("\x1b[A");
-      await view.visible("› Project");
+      await view.visible("▌  Project");
       await view.click("All");
-      await view.visible("› All");
+      await view.visible("▌  All");
       await view.click("Enter Confirm");
       await view.visible("No open rooms.");
       expect(listWorkspaces(root)).toEqual(rooms.map(room => ({ ...room, closed: true })));
@@ -662,12 +828,12 @@ wait
     const view = attachDashboard();
     try {
       await view.visible("/ main");
-      await view.click("1 ×", false, 2);
-      await view.visible("› Room");
+      await view.click("○ main", false, 22);
+      await view.visible("▌  Room");
       await view.click("Esc Cancel");
       await view.visible("/ main");
       await view.click("×");
-      await view.visible("› Project");
+      await view.visible("▌  Project");
       await view.visible("2 rooms");
       await command("add", "--room", "tests", "probe", "--detach");
       const active = rooms.map(room => sessions(room.dir));
@@ -712,7 +878,7 @@ wait
       await owner.visible("/ main");
       await editor.visible("/ main");
       editor.tty.write("g");
-      await editor.visible("Objective ›");
+      await editor.visible("New objective, clears assignments and mail ›");
       editor.tty.write("Stale objective");
       await editor.visible("Stale objective");
       await owner.requestForget();
@@ -737,7 +903,7 @@ wait
     const { click, visible, lines, tty, detach, dispose } = attachDashboard();
     try {
       await visible("/ main");
-      await click("R Rename room");
+      await click("R Rename");
       await visible("› ▌");
       const prompt = lines().find(line => line.includes("› ▌"));
       expect(prompt).toContain("Rename room");
@@ -799,17 +965,17 @@ wait
     const first = attachDashboard();
     try {
       await first.click("probe-2");
-      await first.visible("› probe-2");
-      await first.click("L Label agent");
+      await first.visible("▌○ probe-2");
+      await first.click("L Label");
       await first.visible("Label for probe-2");
       first.tty.write("Parser");
       await first.visible("› Parser▌");
       first.tty.write("\r");
-      await first.visible("Parser · probe-2");
+      await first.visible("Parser  probe-2");
       expect(sessions(room.dir)).toContainEqual(original);
       await first.click("Enter Open");
       await first.visible("ready-probe-2");
-      await first.visible("› Parser");
+      await first.visible("▌○ Parser");
       first.tty.write("check\r");
       await first.visible("unit=probe-2 input=check");
       first.tty.write("\x07");
@@ -821,8 +987,8 @@ wait
     expect(names(JSON.parse(await command("start", "--detach")))).toEqual(["probe", "probe-2"]);
     const reopened = attachDashboard();
     try {
-      await reopened.click("Parser · probe-2");
-      await reopened.visible("› Parser · probe-2");
+      await reopened.click("Parser  probe-2");
+      await reopened.visible("▌○ Parser  probe-2");
       reopened.tty.write("L");
       await reopened.visible("Label for probe-2");
       for (let value = "Parser"; value; value = value.slice(0, -1)) {
@@ -831,7 +997,7 @@ wait
       }
       await reopened.visible("› ▌");
       reopened.tty.write("\r");
-      await reopened.visible("› probe-2");
+      await reopened.visible("▌○ probe-2");
       expect(reopened.lines().join("\n")).not.toContain("Parser");
       await reopened.detach();
     } finally { reopened.dispose(); }
@@ -884,7 +1050,7 @@ wait
       await key("\r", "ready-probe");
       expect(output).toContain("/ main");
       expect(output).toContain("probe-2");
-      expect(output).toContain("38;2;255;212;103");
+      expect(output).toContain("38;2;" + palette.accent);
       await key("alpha\r", "unit=probe input=alpha size=32 80");
       tty.resize(88, 25);
       await Bun.sleep(200);
@@ -894,12 +1060,12 @@ wait
       expect(output).not.toContain("AgentBridge");
       await key("gamma\r", "unit=probe-2 input=gamma");
       await key("\x01", "unit=probe input=beta");
-      await key("\x1b[<0;5;8M\x1b[<0;5;8m", "unit=probe-2 input=gamma");
+      await key("\x1b[<0;5;10M\x1b[<0;5;10m", "unit=probe-2 input=gamma");
       await key("\x1b[18~", "ready-probe-2");
       await key("raw\r", "unit=probe-2 input=raw size=25 88");
       await key("\x1b[18~", "unit=probe-2 input=raw");
       await key("\x07", "AgentBridge");
-      expect(output).toContain("› probe-2");
+      expect(Bun.stripANSI(output)).toContain("▌○ probe-2");
       await key("?", "Ctrl+G");
       expect(output).toContain("Ctrl+S");
       expect(output).toContain("Ctrl+A");
@@ -1129,7 +1295,7 @@ if (result.exitCode || result.stdout.length) throw Error("Unexpected hook result
     const ids: Record<string, string> = {};
     for (const unit of ["codex", "codex-2", "agy", "agy-2"]) {
       const id = ids[unit] = crypto.randomUUID();
-      if (unit.startsWith("codex")) transcript(".codex", "sessions", `rollout-${id}.jsonl`);
+      if (unit.startsWith("codex")) writeFileSync(transcript(".codex", "sessions", `rollout-${id}.jsonl`), codexTurn("workspace-write"));
       else transcript(".gemini", "antigravity-cli", "conversations", id + ".pb");
     }
 
@@ -1378,6 +1544,125 @@ if (id === "claude") {
       store.close();
     }
   }, 15000);
+
+  test("the dashboard shows the selected agent's screen without opening, resizing or starting it", async () => {
+    stubInteractiveClients('for i in $(seq 1 60); do echo "line-$i-end"; done');
+    await command("start", "claude", "codex", "--detach");
+    const { dir: room } = listWorkspaces(root)[0];
+    const [first, second] = ["claude", "codex"].map(id => sessions(room).find(s => s.id === id)!);
+    await waitFor(() => existsSync(join(dir, "claude.starts")), "client output");
+    let seen: string[] = [];
+    for (let i = 0; i < 100 && seen.at(-1) !== "ready-claude"; i++) {
+      seen = await peek(first, 20);
+      await Bun.sleep(20);
+    }
+    expect(seen).toHaveLength(20);
+    expect(seen.slice(-2)).toEqual(["line-60-end", "ready-claude"]);
+    // An unopened agent has nothing to show and stays unopened.
+    expect(await peek(second, 20)).toEqual([]);
+    expect(await peek({ ...first, socket: first.socket + "-gone" }, 20)).toEqual([]);
+    const { lines, click, visible, tty, detach, dispose } = attachDashboard();
+    try {
+      await visible("Enter to open");
+      await waitFor(() => lines().some(line => line.includes("ready-claude")), "terminal view");
+      await visible("Q Detach");
+      await click("◌ codex");
+      await visible("Not started");
+      await waitFor(() => !lines().some(line => line.includes("ready-claude")), "view of the other agent");
+      expect(existsSync(join(dir, "codex.starts"))).toBe(false);
+      tty.write("\x1b[A");
+      // A click on the view opens the terminal behind it.
+      await waitFor(() => lines().some(line => line.includes("line-60-end")), "terminal view");
+      await click("line-60-end");
+      await visible("ready-claude");
+      tty.write("\x07");
+      await detach();
+      expect(readFileSync(join(dir, "claude.starts"), "utf8").trim().split("\n")).toHaveLength(1);
+    } finally { dispose(); }
+  }, 15000);
+
+  test("a late reply never replaces a newer view of the same agent", async () => {
+    stubInteractiveClients();
+    await command("start", "claude", "codex", "--detach");
+    const { dir: room } = listWorkspaces(root)[0];
+    const { socket } = sessions(room).find(session => session.id === "claude")!;
+    const terminals = join(room, "terminals");
+    const record = readdirSync(terminals).map(file => join(terminals, file))
+      .find(file => file.endsWith(".json") && readFileSync(file, "utf8").includes(socket))!;
+    const original = readFileSync(record, "utf8");
+    const own = mkdtempSync("/tmp/abg-");
+    const held: Socket[] = [];
+    let hold = true;
+    // Stands in for claude's terminal and keeps the first read waiting.
+    const server = createServer(client => {
+      client.on("error", () => {});
+      client.on("data", data => {
+        if (!data.toString().startsWith("peek")) return;
+        if (hold) { hold = false; held.push(client); }
+        else client.end("question 2");
+      });
+    });
+    await new Promise<void>(done => server.listen(join(own, "pty"), done));
+    try {
+      writeFileSync(record, original.replaceAll(socket, join(own, "pty")));
+      for (const late of ["question 1", "no reply"]) {
+        hold = true;
+        const { lines, tty, visible, detach, dispose } = attachDashboard();
+        const shows = (text: string) => lines().some(line => line.includes(text));
+        try {
+          await visible("Q Detach");
+          await waitFor(() => held.length > 0, "first read");
+          tty.write("\x1b[B");
+          await visible("Starts when you open it");
+          tty.write("\x1b[A");
+          await waitFor(() => shows("question 2"), "second read");
+          if (late === "question 1") held[0].end(late);
+          // The first read gives up after a second.
+          for (const end = Date.now() + (late === "question 1" ? 300 : 1100); Date.now() < end; await Bun.sleep(10)) {
+            expect(shows("question 1")).toBe(false);
+            expect(shows("question 2")).toBe(true);
+          }
+          await detach();
+        } finally {
+          dispose();
+          held.splice(0).forEach(client => client.destroy());
+        }
+      }
+    } finally {
+      writeFileSync(record, original);
+      server.close();
+      rmSync(own, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  test("a view of a terminal is whole or missing, and never waits for long", async () => {
+    const socket = join(dir, "peek.sock");
+    const session = { id: "probe", pid: 1, socket, mode: "terminal" as const };
+    const lines = Array.from({ length: 13 }, (_, i) => "line-" + i);
+    let answer = (_: Socket) => {};
+    const server = createServer(client => { client.on("error", () => {}); answer(client); });
+    await new Promise<void>(done => server.listen(socket, done));
+    try {
+      answer = client => { client.end(lines.join("\n")); };
+      expect(await peek(session, 5)).toEqual(lines.slice(-5));
+      answer = client => { client.end(); };
+      expect(await peek(session, 5)).toEqual([]);
+      // Each piece would restart an idle timeout.
+      answer = client => {
+        const timer = setInterval(() => client.write("more\n"), 100);
+        client.on("close", () => clearInterval(timer));
+      };
+      const started = performance.now();
+      expect(await peek(session, 5)).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(2000);
+      for (const large of ["x".repeat(3_000_000), "界".repeat(400_000)]) {
+        answer = client => { client.end(large); };
+        expect(await peek(session, 5)).toEqual([]);
+      }
+      answer = client => { client.end("界\né"); };
+      expect(await peek(session, 5)).toEqual(["界", "é"]);
+    } finally { server.close(); }
+  });
 
   test("a pane viewer gets the history that a full-screen viewer leaves out, as deep as it asks", async () => {
     stubInteractiveClients('for i in $(seq 1 60); do echo "line-$i-end"; done');

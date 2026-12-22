@@ -1,10 +1,17 @@
+import { homedir } from "node:os";
 import { basename } from "node:path";
 import type { RoomView } from "./dashboard";
+import type { Seat } from "./lineup";
+import type { Unit } from "./store";
 
+// Everything is cool until the operator is needed. Amber asks for them and red
+// reports a failure, so nothing else on the screen may use a warm color.
 const colors = {
-  bg: "31;31;34", pane: "39;39;43", focus: "100;37;45", rule: "76;76;84",
-  ink: "214;213;241", muted: "167;166;193", accent: "219;134;135", white: "255;255;255",
-  amber: "255;212;103", blue: "143;181;228", violet: "206;169;250",
+  bg: "20;24;33", pane: "28;33;45", focus: "44;55;78", well: "12;15;21", rule: "62;72;94",
+  ink: "222;228;242", muted: "157;168;193", faint: "113;125;152", white: "255;255;255",
+  accent: "134;182;255", green: "126;211;163", amber: "255;200;92", red: "255;143;128",
+  // Only for the palette of the native clients.
+  blue: "143;181;228", violet: "206;169;250",
 };
 
 // Render project names, peer-supplied statuses and filenames as plain text.
@@ -12,6 +19,7 @@ const colors = {
 export function clean(value: string) {
   return value.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
 }
+const graphemes = new Intl.Segmenter();
 function fit(value: string, width: number) {
   if (width < 1) return "";
   const text = clean(value);
@@ -19,10 +27,11 @@ function fit(value: string, width: number) {
   if (length <= width) return text + " ".repeat(width - length);
   let out = "";
   length = 0;
-  for (const ch of text) {
-    const next = length + Bun.stringWidth(ch);
+  // The code points of one emoji don't add up to its width.
+  for (const { segment } of graphemes.segment(text)) {
+    const next = length + Bun.stringWidth(segment);
     if (next >= width) break;
-    out += ch;
+    out += segment;
     length = next;
   }
   return out + "…" + " ".repeat(width - length - 1);
@@ -34,10 +43,54 @@ function cell(text: string, width: number, color = colors.ink, background = colo
 
 export const palette = { ...colors, cell };
 
+/** A live unit, or the saved seat of an agent that is not running. */
+export type Agent = Unit & { stopped?: Seat };
+
+/** The rows of the agent list. `view.unit` counts in it. */
+export function agentsIn(room?: RoomView): Agent[] {
+  return room ? [...room.units, ...room.stopped ?? []] : [];
+}
+
+// Shape and word carry the state. Color only repeats it.
+const marks: Record<Unit["state"] | "stopped", { glyph: string; color: string; word: string; short?: string }> = {
+  asking: { glyph: "▲", color: colors.amber, word: "Needs you" },
+  working: { glyph: "●", color: colors.green, word: "Working" },
+  idle: { glyph: "○", color: colors.muted, word: "Idle" },
+  "not started": { glyph: "◌", color: colors.muted, word: "Not started", short: "Unopened" },
+  stopped: { glyph: "·", color: colors.muted, word: "Stopped" },
+  "": { glyph: "○", color: colors.muted, word: "" },
+};
+
+export function agentMark(agent: Agent) {
+  return marks[agent.stopped ? "stopped" : agent.state] ?? marks[""];
+}
+
+/** The most urgent state in the room. */
+export function roomMark(units: Unit[]) {
+  if (!units.length) return marks.stopped;
+  return units.some(u => u.state === "asking") ? marks.asking : units.some(u => u.state === "working") ? marks.working : marks.idle;
+}
+
+export function agentRole(agent: Unit, driver: string | null) {
+  if (agent.id === driver) return { word: "Driver", color: colors.accent };
+  return { word: { worker: "Worker", reviewer: "Reviewer", unassigned: "" }[agent.role], color: colors.muted };
+}
+
+/** Mail that a busy agent gets later is late, not lost. */
+export function undelivered(unit: Unit) {
+  return !!unit.wake && !unit.wake.startsWith("waiting");
+}
+
 // Keep the warning visible even when the color or full explanation isn't.
 export function inboxLabel(unread: number, wake: boolean) {
   const count = unread ? "•" + unread : "";
   return wake ? (count ? count + " !" : "!") : count;
+}
+
+/** A path as people write it. */
+export function shortPath(path: string) {
+  const home = homedir();
+  return path === home || path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
 }
 
 export function roomTitle(room: RoomView, width: number, background = colors.bg) {
@@ -54,11 +107,13 @@ export function sidebarWidth(columns: number) {
 }
 
 export function roomSidebar(room: RoomView, selected: string, columns: number, rows: number, offset?: number) {
-  const { ink, muted, bg, pane, focus, amber, accent, rule } = palette;
+  const { ink, muted, bg, pane, focus, amber, red, well, accent, rule } = palette;
   const clients = new Map<number, string>();
+  /** Rows that end in a × and the agent that it stops. */
+  const stops = new Map<number, string>();
   const backRows = new Set<number>();
   const width = sidebarWidth(columns) - 1;
-  if (width < 1) return { frame: "", clients, backRows, offset: 0 };
+  if (width < 1) return { frame: "", clients, stops, backRows, offset: 0 };
   const lines: string[] = [];
   const label = (text = "", color = muted, bold = false) => cell("  " + text, width, color, pane, bold);
   if (rows >= 6) {
@@ -78,6 +133,10 @@ export function roomSidebar(room: RoomView, selected: string, columns: number, r
   const bottomPadding = rows >= 20 ? 1 : 0;
   const count = rows - lines.length - headingRows - footerRows - bottomPadding;
   const total = room.units.length;
+  // Give each agent a second line for its role while all of them fit, then
+  // some air.
+  const step = [3, 2].find(n => total * n - (n === 3 ? 1 : 0) <= count) ?? 1;
+  const roomy = step > 1;
   const max = Math.max(0, total - count);
   const active = room.units.findIndex(u => u.id === selected);
   const start = Math.max(0, Math.min(max, offset ?? active - count + 1));
@@ -89,19 +148,41 @@ export function roomSidebar(room: RoomView, selected: string, columns: number, r
   }
   const empty = gutter + cell("", listWidth, muted, bg);
   const live = new Set(room.sessions.filter(s => s.mode === "terminal").map(s => s.id));
-  for (const unit of room.units.slice(start, start + count)) {
+  for (const [index, unit] of room.units.slice(start, start + count).entries()) {
+    if (step > 2 && index) lines.push(empty);
     const current = unit.id === selected;
     const background = current ? focus : bg;
     const color = current || live.has(unit.id) ? ink : muted;
+    const { glyph, color: tint, word, short = word } = agentMark(unit);
     const inbox = inboxLabel(unit.unread, !!unit.wake);
     // The right gutter already separates the badge from the terminal.
-    const size = listWidth - (inbox ? inbox.length + 1 : 0) - 2;
+    const badge = inbox ? cell(" " + inbox, inbox.length + 1, undelivered(unit) ? red : ink, background, !!unit.wake) : "";
+    const badgeSize = inbox ? inbox.length + 1 : 0;
+    const bar = cell(current ? "▌" : "", 1, accent, background);
+    // A narrow list keeps its room for names. It offers × on the open agent,
+    // and a long badge can take the place of × and of the state.
+    const free = listWidth - 1 - (roomy ? 0 : badgeSize);
+    const mark = free >= 6 ? 2 : 0;
+    const stop = live.has(unit.id) && (current || listWidth >= 17) && free >= 8 ? 2 : 0;
+    const size = free - mark - stop;
     // Keep the numeric suffix visible for repeated clients with long names.
     const name = room.labels?.get(unit.id) ?? (unit.id.length > size ? "…" + unit.id.slice(1 - size) : unit.id);
+    if (stop) stops.set(lines.length + 1, unit.id);
     if (live.has(unit.id)) clients.set(lines.length + 1, unit.id);
-    lines.push(gutter + cell(current ? "› " : "  ", 2, color, background, current)
-      + cell(name, size, color, background, current)
-      + (inbox ? cell(" " + inbox, inbox.length + 1, unit.wake ? accent : amber, background, true) : ""));
+    lines.push(gutter + bar + cell(glyph, mark, tint, background, true) + cell(name, size, color, background, current)
+      + (roomy ? "" : badge) + (stop ? cell(" ×", 2, muted, background) : ""));
+    if (!roomy) continue;
+    if (live.has(unit.id)) clients.set(lines.length + 1, unit.id);
+    const role = agentRole(unit, room.driver);
+    const space = listWidth - 3;
+    const detail = role.word && unit.state !== "asking" ? role : { word: word.length > space ? short : word, color: tint };
+    // A question to the operator matters more than mail behind it.
+    const shown = detail.word.length + badgeSize <= space ? badge : "";
+    const rest = listWidth - 1 - (shown ? badgeSize : 0);
+    // The same solid amber as in the dashboard, with the word still in line.
+    const chip = unit.state === "asking" ? Math.min(rest, detail.word.length + 2) : 0;
+    lines.push(gutter + bar + (chip ? cell(" " + detail.word, chip, well, amber, true) : "")
+      + cell(chip ? "" : "  " + detail.word, rest - chip, detail.color, background) + shown);
   }
   while (lines.length < rows - footerRows) lines.push(empty);
   if (footerRows) {
@@ -116,5 +197,5 @@ export function roomSidebar(room: RoomView, selected: string, columns: number, r
     // Match the half row between the divider and the footer text.
     frame += "\x1b[" + rows + ";1H" + cell("▀".repeat(width + 1), width + 1, pane, bg);
   }
-  return { frame: frame + "\x1b[0m", clients, backRows, offset: start };
+  return { frame: frame + "\x1b[0m", clients, stops, backRows, offset: start };
 }

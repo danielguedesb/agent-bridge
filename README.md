@@ -22,14 +22,14 @@ The demo uses `AGENTBRIDGE_SAFE=0` to request full permissions in a disposable p
 
 ## Using a room
 
-Press **N** to create a room or **R** to [rename one](docs/LOCAL-ROOMS.md#rename-a-room). Select a room and agent by clicking or using **← →** and **↑ ↓**. Press **Enter** to open the agent or confirm the lineup for a stopped room. **L** sets an [agent label](docs/LOCAL-ROOMS.md#agent-labels).
+Press **N** to create a room or **R** to [rename one](docs/LOCAL-ROOMS.md#rename-a-room). Select a room and agent by clicking or using **← →** and **↑ ↓**. Press **Enter** or double-click to open the agent or confirm the lineup for a stopped room. **L** sets an [agent label](docs/LOCAL-ROOMS.md#agent-labels).
 
 Click a sidebar name or press **Ctrl+S** for the next agent and **Ctrl+A** for the previous one. In full screen (**F7**) or with one interactive agent, both keys go to the client. Click **←** or press **Ctrl+G** to return to the dashboard.
 
 On the dashboard, **?** shows shortcuts and **X** stops one agent.
 
 - **Q Detach** exits the dashboard and leaves agents running.
-- **C Close…** opens the [close menu](docs/LOCAL-ROOMS.md#close-or-forget). Choose **Room**, **Project** or **All** and press **Enter** to stop managed agents and hide those rooms. The dashboard stays open.
+- **C Close…** opens the [close menu](docs/LOCAL-ROOMS.md#close-or-forget). Choose **Agent** to stop one agent, or **Room**, **Project** or **All** to stop managed agents and hide those rooms. The dashboard stays open. **×** in a row opens the same menu.
 
 **Ctrl+Q** opens the same menu from inside an agent. Click **×** beside a room or project to preselect it.
 

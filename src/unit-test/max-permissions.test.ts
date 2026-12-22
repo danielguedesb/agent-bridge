@@ -2,11 +2,28 @@ import { describe, expect, test } from "bun:test";
 import {
   CLAUDE_MAX_PERMISSION_SUPPRESSORS,
   CODEX_MAX_PERMISSION_SUPPRESSORS,
+  launchAccess,
   planMaxPermissions,
   nativePermissionArgs,
 } from "../cli/max-permissions";
 
 const optIn = { AGENTBRIDGE_SAFE: "0" };
+
+describe("launchAccess", () => {
+  test("names the access that a launch asks for", () => {
+    for (const client of ["claude", "codex", "agy"]) {
+      expect(launchAccess(client, [], optIn)).toBe("full");
+      expect(launchAccess(client, ["--safe"], optIn)).toBe("own");
+      expect(launchAccess(client, [], {})).toBe("own");
+    }
+    expect(launchAccess("codex", ["--yolo"], {})).toBe("full");
+    expect(launchAccess("claude", ["--permission-mode", "bypassPermissions"], {})).toBe("full");
+    expect(launchAccess("claude", ["--permission-mode", "plan"], optIn)).toBe("own");
+    expect(launchAccess("codex", ["-s", "read-only"], optIn)).toBe("own");
+    expect(launchAccess("claude", ["--", "--dangerously-skip-permissions"], {})).toBe("own");
+    expect(launchAccess("my-client", ["--yolo"], optIn)).toBe("");
+  });
+});
 
 describe("planMaxPermissions", () => {
   test("injects on opt-in and passes args through", () => {

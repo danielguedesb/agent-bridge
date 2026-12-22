@@ -23,7 +23,7 @@ describe("pair team", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("old rooms acquire the wake column once and preserve existing units", () => {
+  test("old rooms acquire the later columns once and preserve existing units", () => {
     const legacy = mkdtempSync(join(dir, "legacy-"));
     const db = new Database(join(legacy, "team.sqlite"));
     try {
@@ -35,7 +35,7 @@ describe("pair team", () => {
     } finally { db.close(); }
     const migrated = TeamStore.existing(legacy)!;
     try {
-      expect(migrated.status().units[0]).toMatchObject({ id: "codex", status: "Reviewing", wake: "" });
+      expect(migrated.status().units[0]).toMatchObject({ id: "codex", status: "Reviewing", wake: "", state: "", access: "", listed: "never" });
       migrated.setWake("existing", "Paused");
     } finally { migrated.close(); }
     const reopened = new TeamStore(legacy);
@@ -86,6 +86,14 @@ describe("pair team", () => {
     const description = TEAM_TOOLS.find(t => t.name === "team_inbox")!.description;
     expect(description).toContain("20 messages per call");
     expect(description).toContain("until it returns []");
+    // Clients can skip the operator's approval on the word of these hints.
+    // Reading mail removes it, and a claim, an assignment or an update can
+    // replace what was there, so none of them may call itself harmless.
+    const hints = (field: "readOnlyHint" | "destructiveHint" | "openWorldHint") =>
+      TEAM_TOOLS.filter(t => t.annotations[field]).map(t => t.name);
+    expect(hints("readOnlyHint")).toEqual(["team_status"]);
+    expect(hints("destructiveHint")).toEqual(["team_claim", "team_handoff", "team_accept", "team_assign", "team_update", "team_inbox"]);
+    expect(hints("openWorldHint")).toEqual([]);
   });
 
   test("only a changed goal clears all inboxes and delivery warnings along with assignments", async () => {
@@ -113,6 +121,74 @@ describe("pair team", () => {
     store.claim(a.session, "Build");
     expect(store.status()).toMatchObject({ goal: "Build", units: [{ unread: 1, wake: "stalled: 1 unread after 3 reminders" }, {}] });
     expect((await store.inbox(a.session)).map(message => message.text)).toEqual(["Ready before the goal"]);
+  });
+
+  test("the driver rewords the goal as the work progresses, and assignments and mail stay", async () => {
+    const a = store.join("claude", undefined, "Fix the retries");
+    const b = peer.join("codex");
+    store.claim(a.session);
+    store.assign(a.session, b.id, "reviewer", ["src/pay.ts"], "Check the retries");
+    peer.send(b.session, a.id, "Found one");
+    const tools = new TeamTools(store, a.session);
+    expect(await tools.call("team_update", { goal: "Fix the retries and the error text" }))
+      .toMatchObject({ goal: "Fix the retries and the error text", driver: a.id });
+    expect(peer.status()).toMatchObject({
+      goal: "Fix the retries and the error text", goalUpdate: { by: a.id },
+      units: [{ unread: 1 }, { role: "reviewer", task: "Check the retries", unread: 1 }],
+    });
+    await expect(new TeamTools(peer, b.session).call("team_update", { goal: "Mine", status: "x" })).rejects.toThrow("Only the current driver");
+    expect(peer.status().units[1].status).toBe("Assigned");
+    store.setGoal("Something new");
+    expect(peer.status()).toMatchObject({ goalUpdate: { by: null }, units: [{ unread: 0 }, { role: "unassigned", unread: 0 }] });
+    // An older build changes the goal without saying who did.
+    const db = new Database(join(dir, "team.sqlite"));
+    try { db.run("UPDATE goal SET text = 'From an older build'"); } finally { db.close(); }
+    expect(peer.status()).toMatchObject({ goal: "From an older build", goalUpdate: null });
+  });
+
+  test("whoever takes the vacant driver role can replace a goal that is out of date", () => {
+    const a = store.join("claude", undefined, "Yesterday's work");
+    const b = peer.join("codex");
+    store.claim(a.session, "Today's work");
+    expect(peer.status()).toMatchObject({ goal: "Today's work", driver: a.id, goalUpdate: { by: a.id } });
+    expect(() => peer.claim(b.session, "Mine")).toThrow("already active");
+    expect(peer.status().goal).toBe("Today's work");
+  });
+
+  test("a saved agent's list outlives its session until the next one writes its own", () => {
+    const slot = "11111111-2222-4333-8444-555555555555";
+    const list = () => store.status().units.map(({ capabilities, listed }) => ({ capabilities, listed }));
+    const first = store.join("codex");
+    store.bindConversation(first.session, slot, "/work");
+    expect(list()).toEqual([{ capabilities: [], listed: "never" }]);
+    store.update(first.session, undefined, ["Linear: read issues"]);
+    expect(list()).toEqual([{ capabilities: ["Linear: read issues"], listed: "now" }]);
+    // A published skill names its folder, and plugin folders are deep.
+    const skill = "skill release-notes /" + "deep/".repeat(40);
+    store.update(first.session, undefined, [skill]);
+    expect(list()[0].capabilities).toEqual([skill]);
+    store.update(first.session, undefined, ["Linear: read issues"]);
+    store.leave(first.session);
+    const second = peer.join("codex");
+    expect(list()).toEqual([{ capabilities: [], listed: "never" }]);
+    peer.bindConversation(second.session, slot, "/work");
+    expect(list()).toEqual([{ capabilities: ["Linear: read issues"], listed: "earlier" }]);
+    // An empty list is an answer as well.
+    peer.update(second.session, undefined, []);
+    expect(list()).toEqual([{ capabilities: [], listed: "now" }]);
+    // A different agent in the same place inherits nothing.
+    store.leave(second.session);
+    const other = store.join("claude", "codex");
+    store.bindConversation(other.session, slot, "/work");
+    expect(list()).toEqual([{ capabilities: [], listed: "never" }]);
+  });
+
+  test("an oversized message is refused with the limit and what to do instead", async () => {
+    const a = store.join("claude");
+    const b = peer.join("codex");
+    expect(() => store.send(a.session, b.id, "x".repeat(4001))).toThrow(/4000 characters.*4001.*Nothing was sent.*digest/);
+    expect(await peer.inbox(b.session)).toEqual([]);
+    expect(TEAM_TOOLS.find(t => t.name === "team_send")!.description).toContain("4000");
   });
 
   test("team_status tells a session whether its room terminal reminds it", async () => {

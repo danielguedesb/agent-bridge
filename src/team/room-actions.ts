@@ -1,5 +1,5 @@
 import { readRegistry } from "../pair-registry";
-import { withLineupLock } from "./lineup";
+import { CHANGED, sameAgent, withLineupLock } from "./lineup";
 import { checkTerminals, sessions, stopSessions, type Session } from "./sessions";
 import { TeamStore } from "./store";
 import { checkForget, checkRegistration, forgetWorkspace, setRoomsClosed, type Workspace } from "./workspace";
@@ -21,6 +21,14 @@ async function agentsToStop(room: Workspace, confirmed?: Session[]) {
     }
     return active;
   } finally { store?.close(); }
+}
+
+/** Stops the agent that the operator confirmed, never one that took its place. */
+export function stopAgent(room: Workspace, confirmed: Session) {
+  return withLineupLock(room, async () => {
+    if (!sessions(room.dir).some(s => sameAgent(s, confirmed))) throw new Error(CHANGED);
+    await stopSessions(room.dir, [confirmed]);
+  });
 }
 
 export function stopRoom(room: Workspace) {

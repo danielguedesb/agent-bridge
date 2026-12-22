@@ -34,5 +34,7 @@ These notes summarize the original design discussions and incident reports. The 
 - [Docker acceptance plan](test-plans/13-acceptance.md) and [recorded results](test-plans/13-acceptance-results.md)
 - [Room delivery test plan](test-plans/14-room-delivery.md)
 - [Room terminal input test plan](test-plans/15-room-terminal-input.md)
+- [Room identity test plan](test-plans/16-room-identity.md)
+- [Shared access and agent control test plan](test-plans/17-shared-access.md)
 - [Three-machine verification](10-deployment.md#verify-three-machines)
 - [Recording the demo](demo/RECORDING.md)

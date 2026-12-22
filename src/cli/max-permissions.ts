@@ -45,6 +45,8 @@ export const CODEX_MAX_PERMISSION_SUPPRESSORS = [
   "--profile",
 ];
 
+const FULL = [CLAUDE_MAX_PERMISSION_FLAG, CODEX_MAX_PERMISSION_FLAG, "--dangerously-bypass-approvals-and-sandbox"];
+
 // A Codex profile can set approval and sandbox policy. Also recognize policy
 // overrides supplied as -c key=value, -ckey=value or --config=key=value.
 function overridesCodexPolicy(args: string[]): boolean {
@@ -72,11 +74,28 @@ export function planMaxPermissions(
   return { args: rest, inject: !safeMode && !userExpressedPreference, safeMode };
 }
 
-/** Call before adding bridge-owned settings. Pass unknown clients through unchanged. */
-export function nativePermissionArgs(client: string, args: string[], env: NodeJS.ProcessEnv = process.env): string[] {
-  const flags = client === "codex" ? CODEX_MAX_PERMISSION_SUPPRESSORS
+function suppressors(client: string) {
+  return client === "codex" ? CODEX_MAX_PERMISSION_SUPPRESSORS
     : client === "claude" ? CLAUDE_MAX_PERMISSION_SUPPRESSORS
     : client === "agy" ? AGY_MAX_PERMISSION_SUPPRESSORS : null;
+}
+
+/** Whether a launch asks for every permission or leaves them to the client's
+ * own settings. Empty for a client whose flags this bridge does not know. */
+export function launchAccess(client: string, args: string[], env: NodeJS.ProcessEnv = process.env): "" | "full" | "own" {
+  const flags = suppressors(client);
+  if (!flags) return "";
+  const plan = planMaxPermissions(args, flags, env);
+  const end = plan.args.indexOf("--");
+  const native = end < 0 ? plan.args : plan.args.slice(0, end);
+  return plan.inject || native.some((arg, i) => FULL.includes(arg)
+    || /^(?:--permission-mode=)?bypassPermissions$/.test(arg) && (arg.includes("=") || native[i - 1] === "--permission-mode"))
+    ? "full" : "own";
+}
+
+/** Call before adding bridge-owned settings. Pass unknown clients through unchanged. */
+export function nativePermissionArgs(client: string, args: string[], env: NodeJS.ProcessEnv = process.env): string[] {
+  const flags = suppressors(client);
   if (!flags) return args;
   const plan = planMaxPermissions(args, flags, env);
   if (!plan.inject) return plan.args;

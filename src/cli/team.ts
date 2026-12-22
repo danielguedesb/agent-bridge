@@ -25,18 +25,19 @@ Use --no-instructions before CLIENT to skip updating CLAUDE.md and AGENTS.md in 
 
 Use --room NAME or --pair NAME before the action to select another room.
   abg team [status]                Show goal, driver, members, work, unread counts and delivery status
-  abg team goal TEXT               Set or change the shared goal as operator
+  abg team goal TEXT               Set a new shared goal as operator. Clears assignments and mail
   abg team driver ID               Override the driver as operator
   abg team mcp ID [CLIENT]         Connect a standalone stdio MCP client
 
 Inside an 'abg run' client
   abg team mcp                     Serve team tools over stdio
   abg team claim [GOAL]            Claim a vacant driver role for a user request
+  abg team goal TEXT               Reword the goal as driver. Keeps assignments and mail
   abg team handoff ID REASON       Propose a successor
   abg team accept                  Accept a driver handoff
   abg team assign ID ROLE TASK [FILES...]
                                    Assign a worker or read-only reviewer
-  abg team capabilities [ITEMS...] Report your verified capabilities
+  abg team capabilities [ITEMS...] List the tools, logins and skills that teammates may lack
   abg team update TEXT             Update your status
   abg team send ID|all TEXT        Message a teammate or everyone else
   abg team inbox [SECONDS]         Read up to 20 messages. Optionally wait up to 30s.
@@ -215,6 +216,7 @@ async function unitAction(tools: TeamTools, action: string, values: string[]) {
     case "handoff": if (values.length === 2) return tools.call("team_handoff", { to: first, reason: second }); break;
     case "accept": if (!values.length) return tools.call("team_accept"); break;
     case "capabilities": return tools.call("team_update", { capabilities: values });
+    case "goal": if (values.length === 1) return tools.call("team_update", { goal: first }); break;
     case "update": if (values.length === 1) return tools.call("team_update", { status: first }); break;
     case "assign": if (values.length >= 3) return tools.call("team_assign", { to: first, role: second, task: third, files }); break;
     case "send": if (values.length === 2) return tools.call("team_send", { to: first, text: second }); break;
@@ -240,7 +242,7 @@ export async function runTeam(args: string[]) {
     }
     if (stray) throw new Error(stray);
     if (pairFlag || (action === "mcp" && values.length)) throw new Error("A connected unit can only use its own session.");
-    if (action === "goal" || action === "driver") throw new Error("Only the operator can change the goal or override the driver.");
+    if (action === "driver") throw new Error("Only the operator can override the driver.");
   } else {
     if (action === "mcp" && (values.length < 1 || values.length > 2)) {
       throw new Error("Provide a unit name with 'abg team mcp <id>', or start the client with 'abg run'.");
@@ -271,7 +273,7 @@ export async function runTeam(args: string[]) {
         if (session) store.rememberConversation(session, "codex", id);
       });
     }
-    if (action === "goal") store.setGoal(values[0]);
+    if (action === "goal" && !session) store.setGoal(values[0]);
     if (action === "driver") store.setDriver(values[0]);
     const result = session ? await unitAction(new TeamTools(store, session), action, values) : await teamStatus(store);
     console.log(JSON.stringify(result, null, 2));

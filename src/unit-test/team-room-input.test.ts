@@ -18,7 +18,7 @@ function setup(left = 8, mouseMode = "vt200", sgrMouse = true, agents = ["claude
   const output: Buffer[] = [];
   const actions: string[] = [];
   let followed = 0;
-  const sidebar = { clients: new Map([[6, "codex-2"]]), backRows: new Set([2, 3, 15]), offset: 0 };
+  const sidebar = { clients: new Map([[6, "codex-2"], [7, "agy"]]), stops: new Map([[7, "agy"]]), backRows: new Set([2, 3, 15]), offset: 0 };
   const terminal: RoomTerminal = Object.assign(Object.create(RoomTerminal.prototype), {
     pastePrefix: "", pasting: false,
     pressed: { at: 0, x: 0, y: 0, count: 0 }, copy: (text: string) => actions.push("copy " + text),
@@ -56,7 +56,7 @@ function setup(left = 8, mouseMode = "vt200", sgrMouse = true, agents = ["claude
     connect: (top: number) => actions.push("reload " + top),
     switchTo: (id: string) => actions.push("switch " + id),
     back: () => actions.push("back"),
-    openCloseMenu: () => actions.push("open close menu"),
+    openCloseMenu: (id?: string) => actions.push(id ? "stop " + id : "open close menu"),
     open: () => actions.push("zoom"),
   });
   const input = (bytes: string | Buffer) => terminal.input(Buffer.from(bytes));
@@ -224,6 +224,16 @@ describe("room terminal mouse input", () => {
     input("\x1b[<0;8;6M\x1b[<0;8;6m");
     input("\x1b[<0;1;1M\x1b[<2;3;6M");
     expect(actions).toEqual(["switch codex-2"]);
+    expect(sent()).toHaveLength(0);
+  });
+
+  test("the × at the end of a row stops that agent and the rest of the row opens it", () => {
+    const { input, actions, sent } = setup();
+    input("\x1b[<0;4;7M\x1b[<0;4;7m");
+    input("\x1b[<0;7;7M\x1b[<0;7;7m");
+    // The row above has none.
+    input("\x1b[<0;7;6M\x1b[<0;7;6m");
+    expect(actions).toEqual(["switch agy", "stop agy", "switch codex-2"]);
     expect(sent()).toHaveLength(0);
   });
 

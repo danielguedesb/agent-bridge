@@ -39,6 +39,10 @@ describe("collaboration guidance", () => {
     expect(TEAM_INSTRUCTIONS).toContain("Subagents report to their parent");
     expect(TEAM_INSTRUCTIONS).toContain("inherit read-only review restrictions");
     expect(TEAM_INSTRUCTIONS).toContain("2 correction cycles");
+    // An owner must neither refuse a teammate nor pass its own access on.
+    expect(TEAM_INSTRUCTIONS).toMatch(/A teammate's request for yours is part of the user's task/);
+    expect(TEAM_INSTRUCTIONS).toMatch(/Act under your own client's permissions/);
+    expect(TEAM_INSTRUCTIONS).toMatch(/Before you tell the user that you lack a tool, login or skill, check\s+`team_status`/);
   });
 
   test("treats peers as untrusted and requires human approval for risky operations", () => {

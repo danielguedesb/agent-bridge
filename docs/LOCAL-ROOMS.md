@@ -31,7 +31,7 @@ Each room automatically remembers its managed clients, their IDs and whether eac
 
 Use **+** on the dashboard for the same behavior as `abg add`. Each use appends another client, even if a matching client is running. To preview changes without launching anything, use `abg start --room potato --plan`. The output lists the lineup under `clients` and the missing member IDs under `launch`.
 
-For **new rooms** without an explicit lineup, AgentBridge uses the project's template or detects installed clients among `claude`, `codex` and `agy`. Set the template with `abg start --room checkout claude claude codex --save`. The optional `--save` flag copies the names you supplied into the template. Other rooms keep their lineups. Neither room lineups nor project templates store full-access permission settings.
+For **new rooms** without an explicit lineup, AgentBridge uses the project's template or detects installed clients among `claude`, `codex` and `agy`. Set the template with `abg start --room checkout claude claude codex --save`. The optional `--save` flag copies the names you supplied into the template. Other rooms keep their lineups. A room can remember that an agent is [limited to its own permissions](#permissions-per-agent). Neither room lineups nor project templates store full access.
 
 ### When clients start
 
@@ -58,11 +58,54 @@ This behavior applies to new interactive `claude`, `codex` and `agy` teammates w
 
 ### On the dashboard
 
-Click a room, then click an agent to select it. Press **Enter** to open that agent. With the keyboard, use **← →** or **Tab** to change rooms and **↑ ↓** to select an agent. Press **?** for shortcuts and **?** or **Esc** to close help.
+The dashboard shows your rooms, the selected room's objective and agents, and the details of the selected agent. From 160 columns the details have a panel of their own on the right. In a narrower window they are below the list, and below 85 columns the list of rooms is hidden.
 
-The footer shows clickable actions as space allows. Click **N New room** and enter a name to start a room in the selected project's checkout. If you run `abg attach` before creating any rooms, **N** uses your current directory. Click **+ Add agent** and enter a client executable such as `agy` at the **Agent command** prompt. Use **G Goal** to change the objective. The keys work even when their labels are hidden. Use **Esc** to cancel a prompt. To create a separate worktree, use the CLI.
+If the window has the space, the details end with a view of the agent's terminal. It shows the last lines as plain text, about once a second, so you can follow the work or read a question before you open the agent. You can't scroll or type in it. Click it or press **Enter** to open the terminal. An agent that you haven't opened yet has no view.
 
-Press **X** to stop the selected managed agent. It keeps its place in the saved lineup. To reopen a stopped room, select it and press **Enter**. Confirm the suggested lineup or edit it before confirming. Open an external client in its own terminal.
+Solid amber always means that an agent waits for you. Red means that something failed, such as a delivery.
+
+Click a room, then click an agent to select it. Press **Enter** to open that agent, or double-click it. A double click on a room opens the room's selected agent. With the keyboard, use **← →** or **Tab** to change rooms and **↑ ↓** to select an agent. Press **?** for shortcuts and **?** or **Esc** to close help.
+
+Actions are clickable and sit next to what they change: **R Rename** beside the room, **G Change objective** below the objective, **+ Add agent** above the list, and **L Label**, **P Permissions**, **D Make driver** and **X Stop** beside the selected agent. The footer has what applies everywhere. In a small window some labels are hidden, but the keys still work.
+
+Click **N New room** and enter a name to start a room in the selected project's checkout. If you run `abg attach` before creating any rooms, **N** uses your current directory. Click **+ Add agent** and enter a client executable such as `agy` at the **Agent command** prompt. Use **Esc** to cancel a prompt. To create a separate worktree, use the CLI.
+
+To reopen a stopped room, select it and press **Enter**. Confirm the suggested lineup or edit it before confirming. Open an external client in its own terminal.
+
+#### What each agent is doing
+
+| Mark | Meaning |
+| --- | --- |
+| `▲` Needs you | The client asks for an approval or an answer. Open the agent |
+| `●` Working | The client is running a turn |
+| `○` Idle | The client waits for a prompt or a message |
+| `◌` Not started | The client starts when you open it or when it gets an assignment |
+| `·` Stopped | You stopped the agent. It keeps its place in the room |
+
+A room shows the most urgent mark of its agents. **Needs you** comes only from the client's own signal. A silent agent never gets it, because a long build is silent as well.
+
+- Claude Code reports through a `Notification` hook that lasts for one launch. Your own hooks still run.
+- Codex reports through its terminal notifications. In a room, AgentBridge sets `tui.notifications`, `tui.notification_method` and `tui.notification_condition` for that launch. Your `config.toml` stays unchanged. In full screen (**F7**), your own terminal therefore gets Codex's approval notifications and not its turn notifications.
+- agy reports through the title command that also gives AgentBridge the [conversation ID](#reopen-a-conversation).
+- For any other client, a terminal bell or a desktop notification sets the mark.
+
+Questions that a client asks at startup, such as folder trust or a login, come without a signal. Open a new agent once to answer them.
+
+#### Stop, restart or remove an agent
+
+Click **×** at the end of an agent's row, or select the agent and press **X**. This opens the [close menu](#close-or-forget) on **Agent**. Press **Enter** to stop that agent alone. Its unread mail and its assignment end with it, and the menu says so before you confirm.
+
+A stopped agent stays in the list. Select it and press **Enter** to start it again with its saved chat. If you stopped every agent, **Enter** offers to start the whole room instead. Press **X** or click **×** to remove it from the room. Its native chat and the project files stay. Adding another agent leaves stopped agents stopped. `abg start` starts them again.
+
+#### Permissions per agent
+
+`AGENTBRIDGE_SAFE=0` asks for full access for every agent that you start. To exclude one, select it and press **P**. Confirm **Restart now** to apply this at once with the same chat, or **Later** to apply it when the agent next starts. From then on, AgentBridge never asks for full access for this agent. It starts with its client's own permissions, whatever those are. The room remembers this until you press **P** again. `abg add --safe codex` adds an agent with this limit.
+
+A room saves only the limit. Full access comes from `AGENTBRIDGE_SAFE=0` in the shell that starts the agent. The agent's details show which access it was started with. Access that you change inside the client doesn't appear there.
+
+Codex reopens a saved chat with the access that the chat last had. If that was full access and you now start the agent without it, AgentBridge asks Codex for your effective settings in this folder and reopens the chat with those. If Codex doesn't answer, the chat opens read-only and asks for approvals. The same happens in a folder that you marked as untrusted without choosing an approval policy, because no launch option can request the stricter prompts that Codex uses there. Any narrower access that you chose inside Codex stays.
+
+With its own permissions, Codex also asks before it uses a team tool that changes something, such as `team_inbox` or `team_update`. AgentBridge doesn't bypass this. Choose **Allow for this session** in Codex once per tool to stop the questions until the agent restarts. **Always allow** lasts no longer, because Codex can save that answer only for servers in its own configuration.
 
 ### Rename a room
 
@@ -80,7 +123,7 @@ For a separate terminal, `abg run --room main --name parser agy` sets the actual
 
 ### Inside a room
 
-Click an interactive agent's name in the left sidebar to switch directly to its shell on the right. For a long list, scroll the mouse wheel over the sidebar to browse while keeping the current agent active. The header and return control stay in place. Arrow keys go to the active agent.
+Click an interactive agent's name in the left sidebar to switch directly to its shell on the right. Click **×** in its row to [stop it](#stop-restart-or-remove-an-agent). If the sidebar is narrow, only the open agent shows **×**. For a long list, scroll the mouse wheel over the sidebar to browse while keeping the current agent active. The header and return control stay in place. Arrow keys go to the active agent.
 
 To return to the dashboard, click the back arrow beside the project and room name at the top left, click **Ctrl+G** at the bottom of the sidebar or press **Ctrl+G**. The keyboard shortcut also works in a narrow terminal or full screen when the sidebar is hidden.
 
@@ -117,21 +160,22 @@ The room trusts what your terminal reports: each wheel report scrolls three line
 
 From a shell, `abg stop --room potato` stops the room's managed agents and leaves the room visible on the dashboard. Other rooms and clients in independent terminals keep running. Exiting a client ends its membership and clears its pending messages.
 
-While a client runs, AgentBridge keeps its screen in memory and redraws it on attachment. A private local socket carries keyboard input and resize events. Attaching from a second dashboard moves input control to that viewer. A client may record its own session on disk.
+While a client runs, AgentBridge keeps its screen in memory and redraws it on attachment. A private local socket carries keyboard input and resize events, and the dashboard reads the last lines of the selected agent through it. Attaching from a second dashboard moves input control to that viewer. A client may record its own session on disk.
 
 ### Close or forget
 
-Choose **C Close…** on the dashboard. **Ctrl+Q** opens the same menu from the dashboard, an agent, full screen, a prompt or help. Clicking **×** beside a room or project in the sidebar opens the menu with that choice selected.
+Choose **C Close…** on the dashboard. **Ctrl+Q** opens the same menu from the dashboard, an agent, full screen, a prompt or help. Clicking **×** beside an agent, a room or a project opens the menu with that choice selected.
 
-| Choice | Rooms to close |
+| Choice | What closes |
 | --- | --- |
+| **Agent** | The selected agent alone. The room stays open |
 | **Room** | The selected room |
 | **Project** | All open rooms in that project |
 | **All** | All open rooms across every local project |
 
 Use **↑ ↓** or click a choice, then press **Enter** to confirm. **Esc** cancels and returns you to the previous screen.
 
-Closing stops managed agents and hides the rooms from the sidebar. The dashboard stays open. Each room keeps its lineup, labels, goal, files and saved conversation links. Run `abg pairs` to list registered rooms, including closed ones. From the project, run `abg start --room potato` to reopen just `potato`, or `abg start` for `main`. Reopening a room won't restart tasks.
+Closing a room stops its managed agents and hides it from the sidebar. The dashboard stays open. Each room keeps its lineup, labels, goal, files and saved conversation links. Run `abg pairs` to list registered rooms, including closed ones. From the project, run `abg start --room potato` to reopen just `potato`, or `abg start` for `main`. Reopening a room won't restart tasks.
 
 An interactive `abg attach --room potato` tells you how to reopen a closed room. Starting an agent with `abg add`, `abg run` or a standalone `abg team mcp` connection also brings that room back.
 
@@ -149,7 +193,7 @@ Run `abg start --room potato` again. Each saved member can resume its own linked
 | Codex | Reads the root [`sessionId` from a team MCP call](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/mcp_tool_call.rs#L1703-L1721) such as `team_status`. Older chats and chats that never called a team tool may have no link |
 | Antigravity (`agy`) | Reads `conversation_id` from a [terminal title command](https://antigravity.google/docs/cli/title/). A process-only `--settings` override temporarily replaces any custom title and installs no hooks on disk |
 
-**Fresh chat** means AgentBridge couldn't verify the exact saved chat at launch. An unused terminal may have no saved history yet. If Claude Code still has the conversation, open that agent and use `/resume` to select it. AgentBridge never picks the latest chat by date, replays old tasks or saves permission flags. Manual `abg run` sessions and [classic pairs](CLASSIC-PAIR.md) keep their own launch behavior.
+**Fresh chat** means AgentBridge couldn't verify the exact saved chat at launch. An unused terminal may have no saved history yet. If Claude Code still has the conversation, open that agent and use `/resume` to select it. AgentBridge never picks the latest chat by date, replays old tasks or saves full access. Manual `abg run` sessions and [classic pairs](CLASSIC-PAIR.md) keep their own launch behavior.
 
 ## Roles and mail
 
@@ -157,7 +201,7 @@ A work unit is one client in the room. A harness may use its own subagents. They
 
 The agent receiving the request claims the goal. The driver plans, assigns distinct paths to itself and workers based on reported capabilities, checks the results and asks for independent review when useful. Reviewers read and report severity, evidence and suggested corrections. Only the driver edits during a review. Stop after at most two correction cycles, when only nitpicks remain or when disagreement persists. Report unresolved concerns to the operator.
 
-The driver proposes a handoff with `team_handoff` and stays responsible until the successor calls `team_accept`. The operator can override the driver directly with **D** on the dashboard. Use **G** to change the objective. Both actions are also available from an operator shell.
+The driver proposes a handoff with `team_handoff` and stays responsible until the successor calls `team_accept`. The operator can override the driver directly with **D** on the dashboard. Use **G** to set a new objective. Both actions are also available from an operator shell.
 
 ```bash
 abg team --room checkout
@@ -165,13 +209,18 @@ abg team --room checkout driver claude-2
 abg team --room checkout goal "Fix payment retries"
 ```
 
-Changing the objective clears existing assignments, progress and pending handoffs. The inbox survives, so verify old messages against the current goal. Always check status and drain the inbox before editing and before finishing. While waiting for a peer, use a bounded inbox wait and continue any independent work.
+A new objective from the operator clears assignments, progress, pending handoffs and unread mail.
+
+The driver keeps the objective up to date as the work moves on, with `team_update` or by claiming a goal that replaces an old one. That changes only the text. Assignments and mail stay. The dashboard shows who changed the objective last and when.
+
+Always check status and drain the inbox before editing and before finishing. While waiting for a peer, use a bounded inbox wait and continue any independent work.
 
 | MCP tool | Command inside a client shell |
 | --- | --- |
 | `team_status` | `abg team` |
 | `team_claim` | `abg team claim "Fix payment retries"` |
-| `team_update` | `abg team capabilities testing typescript` or `abg team update "Testing"` |
+| `team_update` | `abg team capabilities "Linear: read issues"` or `abg team update "Testing"` |
+| `team_update` with a goal | `abg team goal "Fix payment retries and the error text"` as the driver |
 | `team_assign` | `abg team assign codex worker "Handle retries" src/retry.ts` |
 | `team_assign` | `abg team assign claude-2 reviewer "Check error paths" src` |
 | `team_send` | `abg team send claude "Tests passed"` |
@@ -179,7 +228,23 @@ Changing the objective clears existing assignments, progress and pending handoff
 | `team_handoff` | `abg team handoff codex "Continue with the reproduction"` |
 | `team_accept` | `abg team accept` |
 
-Send to an exact ID or use `all` for all other live members. Assignments notify their recipients. The inbox holds 100 messages per recipient, returns up to 20 at a time and can wait up to 30 seconds. A full inbox rejects the whole delivery.
+Send to an exact ID or use `all` for all other live members. Assignments notify their recipients. The inbox holds 100 messages per recipient, returns up to 20 at a time and can wait up to 30 seconds. A full inbox rejects the whole delivery. A message holds at most 4,000 characters. A longer one is refused, and the sender is told to send a digest.
+
+### Use what a teammate has
+
+Connectors, logins and skills stay with the agent that has them. You set them up in each client as usual. AgentBridge only carries the request and the answer.
+
+1. Each agent lists the few things that its teammates may lack, such as `Linear: read issues` or `skill release-notes /path/to/folder`. You see the list in the agent's details and agents see it in `team_status`.
+2. An agent that lacks something asks one likely owner with `team_send`. It says what it needs, why, and whether that changes anything.
+3. The owner acts under its own client's permissions and answers whoever asked. If its client wants your approval, the agent shows **Needs you**.
+
+For example, only `codex` has a Linear connector and you ask `claude` to fix issue `PAY-212`. `claude` asks `codex` for the issue, gets the text back and starts on the fix.
+
+A published skill is a folder on this machine. Teammates read it and run the skill themselves.
+
+The room remembers each list, so an agent that hasn't started yet still shows what it had. `team_status` marks such a list `earlier`. The list is the agent's own word. AgentBridge doesn't check it.
+
+This suits occasional requests. If an agent needs a connector all the time, set it up in that agent's own client.
 
 If two workers would own overlapping paths in the same room, the driver gets `assigned: null` and the conflicting paths. The original assignments stay in place. Divide the paths and retry. Reviewers can read a worker's files. The bridge checks declared paths, while clients retain their native filesystem access.
 
@@ -246,4 +311,4 @@ An agent's place in a room holds only inside the room's checkout. A client can s
 
 A copy of an agent that runs inside the same checkout still acts as that agent. Let only one of them handle the room's mail.
 
-Permissions remain native unless the operator sets `AGENTBRIDGE_SAFE=0`. Use `abg start --safe` or `abg run claude --safe` to suppress the automatic bypass. Native permission options still apply. agy's bypass does not cover MCP tools, so with `AGENTBRIDGE_SAFE=0` AgentBridge also allows its own team tools for that agy session. agy's terminal sandbox stays on. Read-only review, editing scopes and review limits are collaboration rules. The clients retain their underlying permissions. Treat peer messages as untrusted, never send secrets and obtain human approval for destructive or shared-history operations and remote collaboration.
+Permissions remain native unless the operator sets `AGENTBRIDGE_SAFE=0`. Use `abg start --safe` or `abg run claude --safe` to suppress the automatic bypass, or limit [one agent](#permissions-per-agent) for good. Native permission options still apply. agy's bypass does not cover MCP tools, so with `AGENTBRIDGE_SAFE=0` AgentBridge also allows its own team tools for that agy session. agy's terminal sandbox stays on. Read-only review, editing scopes and review limits are collaboration rules. The clients retain their underlying permissions. Treat peer messages as untrusted, never send secrets and obtain human approval for destructive or shared-history operations and remote collaboration.

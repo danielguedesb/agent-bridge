@@ -65,7 +65,7 @@ describe("dashboard terminal pane", () => {
 
   test("dark defaults and ANSI preserve native styles, RGB and 256 colors", async () => {
     await render("A\x1b[31;1;3;4;9mB\x1b[0;38;2;12;34;56;48;5;217mC\x1b[38;5;1mD");
-    expect([cell(0).getFgColor(), cell(0).getBgColor()]).toEqual([0xd6d5f1, 0x1f1f22]);
+    expect([cell(0).getFgColor(), cell(0).getBgColor()]).toEqual([0xdee4f2, 0x141821]);
     expect(cell(1).getFgColor()).toBe(0xff888f);
     expect(cell(1).isFgRGB()).toBe(true);
     expect(cell(1).isBold()).toBeTruthy();

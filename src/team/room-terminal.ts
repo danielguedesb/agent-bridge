@@ -45,7 +45,7 @@ export class RoomTerminal {
   private session!: Session;
 
   constructor(private room: RoomView, session: Session, private leave: (pending: Buffer) => void,
-              private openCloseMenu: () => void) {
+              private openCloseMenu: (agent?: string) => void) {
     this.open(session);
   }
 
@@ -177,6 +177,11 @@ export class RoomTerminal {
         return true;
       }
       const id = this.sidebar.clients.get(y);
+      // The × is the last column before the gutter. Accept a near miss there.
+      if (this.sidebar.stops.has(y) && x >= this.left - 2) {
+        this.openCloseMenu(id);
+        return true;
+      }
       if (id) this.switchTo(id);
       return;
     }

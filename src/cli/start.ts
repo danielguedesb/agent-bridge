@@ -11,7 +11,7 @@ import { checkRegistration, openWorkspace, plannedTeam, planWorkspace, reopenWor
   type Workspace, type WorkspaceOptions } from "../team/workspace";
 import { stopRoom } from "../team/room-actions";
 import { checkTerminals, launch, stopSessions, type Session } from "../team/sessions";
-import { clientCommand, planTeam, saveTeam, savedTeam, withLineupLock } from "../team/lineup";
+import { clientCommand, planTeam, saveTeam, savedTeam, withLineupLock, type Seat } from "../team/lineup";
 import { prepareRoomInstructions } from "./instructions";
 
 const HELP = `abg start [clients...] [options]
@@ -33,7 +33,8 @@ Use add to always append a new client or attach to only view live sessions.
   --in-place        Require the current checkout (default for new rooms).
   --no-instructions Skip updating CLAUDE.md and AGENTS.md in the room.
   --plan            Preview the room without creating or launching anything.
-  --safe            Keep native permissions even with AGENTBRIDGE_SAFE=0.
+  --safe            Keep the clients' own permissions even with AGENTBRIDGE_SAFE=0.
+                    The room remembers this for each agent that the command creates.
 
   abg start
   abg start agy agy codex
@@ -88,6 +89,7 @@ interface StartOptions {
   safe?: boolean;
   instructions?: boolean;
   add?: boolean;
+  only?: Seat;
   replace?: boolean;
   defaults?: boolean;
 }
@@ -121,18 +123,19 @@ export function startClients(root: string, room: Workspace, clients: string[], o
         const definition = resolveClient(command);
         const builtin = BUILTINS.includes(definition.client);
         const reopening = !opts.replace && saved.some(s => s.id === id);
-        if (builtin) seat.chatKey ??= randomUUID();
+        seat.chatKey ??= randomUUID();
         if (mode === "background" && !builtin) {
           throw new Error("Background turns require claude, codex or agy. Omit --background for other clients.");
         }
         const kickoff = opts.goal && mode === "terminal" ? (i === 0 && !before.driver ? "driver" as const : "peer" as const) : undefined;
         const peer = i > 0 || before.units.length > 0;
-        const defer = peer && !opts.goal && mode === "terminal" && builtin;
+        // Peers wait for their first use, unless the operator starts just this one.
+        const defer = peer && !opts.goal && !opts.only && mode === "terminal" && builtin;
         return { ...definition, name: id, chatKey: seat.chatKey, reopening, goal: opts.goal,
-          args: opts.safe && builtin ? ["--safe"] : [], mode, kickoff, defer };
+          args: (opts.safe || seat.safe) && builtin ? ["--safe"] : [], mode, kickoff, defer };
       });
-      if (!opts.safe && process.env.AGENTBRIDGE_SAFE === "0" && launches.some(c => BUILTINS.includes(c.client))) {
-        console.error("[agentbridge] AGENTBRIDGE_SAFE=0 requests full permissions. Use --safe for native permissions.");
+      if (!opts.safe && process.env.AGENTBRIDGE_SAFE === "0" && launches.some(c => BUILTINS.includes(c.client) && !c.args.length)) {
+        console.error("[agentbridge] AGENTBRIDGE_SAFE=0 requests full permissions. Use --safe for the clients' own.");
       }
       // Register peers before the driver sees the initial objective.
       if (launches[0].kickoff === "driver" && launches.length > 1) launches.push(launches.shift()!);

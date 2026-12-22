@@ -125,6 +125,31 @@ export function attach(session: Session, onData: (data: Buffer) => void, onClose
   return socket;
 }
 
+/** The last lines on an agent's screen. Empty for an agent that has none to
+ * show, or whose owner is from a build that doesn't know the request. */
+export function peek(session: Session, lines: number): Promise<string[]> {
+  return new Promise(done => {
+    const parts: Buffer[] = [];
+    let size = 0;
+    let cut = false;
+    const socket = createConnection(session.socket);
+    // Part of a screen would misrepresent it, so take all of it or nothing.
+    const drop = () => { cut = true; socket.destroy(); };
+    const deadline = setTimeout(drop, 1000);
+    socket.on("connect", () => socket.write(`peek ${lines}\n`));
+    socket.on("data", (chunk: Buffer) => {
+      parts.push(chunk);
+      size += chunk.length;
+      if (size > 1_000_000) drop();
+    });
+    socket.on("error", drop);
+    socket.on("close", () => {
+      clearTimeout(deadline);
+      done(size && !cut ? Buffer.concat(parts).toString().split("\n").slice(-lines) : []);
+    });
+  });
+}
+
 export function resize(session: Session, cols: number, rows: number) {
   const socket = createConnection(session.socket);
   socket.on("connect", () => socket.end(`resize ${cols} ${rows}\n`));
