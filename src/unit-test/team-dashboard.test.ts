@@ -1,7 +1,8 @@
+import { homedir } from "node:os";
 import { describe, expect, test } from "bun:test";
 import { renderDashboard, type DashboardTarget, type RoomView } from "../team/dashboard";
 import { choices, closeRequest, renderCloseMenu } from "../team/close-menu";
-import { palette, roomSidebar, sidebarWidth } from "../team/room-sidebar";
+import { palette, roomSidebar, shortPath, sidebarWidth } from "../team/room-sidebar";
 
 function room(): RoomView {
   return {
@@ -23,11 +24,105 @@ describe("local dashboard", () => {
     const isolated = { ...room(), name: "release", dir: "/state/release" };
     const view = { rooms: [here, same, isolated], room: 0, unit: 0, note: "", warnings: [] };
     const screen = () => Bun.stripANSI(renderDashboard(view, 120, 36));
-    expect(screen()).toContain("feature in /projects/demo/web");
+    expect(screen()).toContain("Directory  /projects/demo/web   Branch  feature ");
     expect(screen()).toContain("Shares its files with review ");
     expect(screen()).not.toContain("review, release");
     same.units = [];
     expect(screen()).not.toContain("Shares its files");
+  });
+
+  test("a project is a heading, and its rooms are indented below it", () => {
+    const at = (project: string, name: string) => ({ ...room(), project, name, dir: "/state/" + project + name, cwd: project, units: room().units.slice(0, 2) });
+    const rooms = [at("/work/web", "main"), at("/work/web", "review"), at("/work/docs", "main")];
+    const view = { rooms, room: 1, unit: 0, note: "", warnings: [] };
+    const rail = (height: number, width = 222) => {
+      const text = Bun.stripANSI(renderDashboard(view, width, height));
+      const size = Math.min(32, Math.floor(width * 0.21));
+      return Array.from({ length: height }, (_, y) => text.slice(y * width, y * width + size).replace(" × ", "").trimEnd()).filter(line => /\w/.test(line));
+    };
+    const list = ["   AgentBridge", "   web/", "     ○ main", "       2 idle", "▌    ○ review", "▌      2 idle", "   docs/", "     ○ main", "       2 idle"];
+    expect(rail(40).slice(0, list.length)).toEqual(list);
+    // The words about each room go when space runs out. The headings stay.
+    expect(rail(13, 120).filter(line => line.includes("idle"))).toEqual([]);
+    expect(rail(13, 120)).toContain("   docs/");
+    // A long name keeps the slash that says directory, and its close button.
+    rooms[2] = at("/work/" + "long-name-".repeat(6), "main");
+    expect(rail(40).some(line => /^   long-name-.*…\/$/.test(line))).toBe(true);
+  });
+
+  test("the text in the list of rooms has space around it, and a selection moves nothing", () => {
+    const at = (project: string, name: string) => ({ ...room(), project, name, dir: "/state/" + project + name, cwd: project, units: room().units.slice(0, 2) });
+    const rooms = [at("/work/web", "main"), at("/work/web", "review"), at("/work/docs", "main")];
+    const { pane, focus } = palette;
+    const name = (color: string) => ({ [pane]: "-", [focus]: "F" })[color];
+    // The background of each row in the list, and what a click there selects.
+    const list = (selected: number, height: number) => {
+      const targets: DashboardTarget[] = [];
+      const rows = renderDashboard({ rooms, room: selected, unit: 0, note: "", warnings: [] }, 222, height, targets).split(/\x1b\[\d+;1H/).slice(1);
+      return rows.map((row, y) => ({
+        // Two letters for a row whose lower part belongs to the next entry.
+        color: name(/48;2;(\d+;\d+;\d+)/.exec(row)![1])! + (/[▂▆]{2}/.test(row) ? name(/38;2;(\d+;\d+;\d+)/.exec(row)![1]) : ""),
+        text: Bun.stripANSI(row).slice(0, 32).replace(/[▌▂▆×]/g, "").trim(),
+        room: targets.flatMap(hit => "room" in hit && hit.y === y + 1 ? [hit.room] : [])[0],
+        close: targets.flatMap(hit => "close" in hit && hit.y === y + 1 && hit.x < 32 ? [hit.x + hit.width - 1] : [])[0],
+      }));
+    };
+    const [first, second, third] = [0, 1, 2].map(selected => list(selected, 40).slice(2, 16));
+    expect(first.map(row => row.color).join(" ")).toBe("- - -F F F F- - - - - - - - -");
+    expect(second.map(row => row.color).join(" ")).toBe("- - - - - -F F F F- - - - - -");
+    expect(third.map(row => row.color).join(" ")).toBe("- - - - - - - - - - -F F F F-");
+    const rule = "─".repeat(26);
+    for (const rows of [first, second, third]) {
+      // The edge of a highlight takes the place of the line below it.
+      const line = rows === second ? "" : rule;
+      expect(rows.map(row => row.text)).toEqual([rule, "web/", "", "○ main", "2 idle", "", "○ review", "2 idle", line, "docs/", "", "○ main", "2 idle", ""]);
+      // As far from the right edge as the text is from the left one.
+      expect(new Set(rows.flatMap(row => row.close ?? []))).toEqual(new Set([30]));
+    }
+    // The whole highlight belongs to its room.
+    expect([first, second, third].map((rows, i) => rows.every(row => !row.color.includes("F") || row.room === i))).toEqual([true, true, true]);
+    // Without the space for all of it, no room is pushed out of the window.
+    for (let height = 12; height <= 40; height++) for (const selected of [0, 2]) {
+      const names = list(selected, height).map(row => row.text).filter(text => /^○/.test(text));
+      expect(names.map(text => text.split(" ")[1])).toEqual(["main", "review", "main"]);
+    }
+  });
+
+  test("the working directory of a room stays readable at every size", () => {
+    const home = homedir();
+    expect(shortPath(home + "/work/clients/acme/src/web")).toBe("~/work/clients/acme/src/web");
+    expect(shortPath(home + "/work/clients/acme/src/web", 20)).toBe("…/acme/src/web");
+    // Two checkouts of one project often differ only in the folder above.
+    expect(shortPath("/work/company-platform-production/web", 28)).toBe("…any-platform-production/web");
+    expect(shortPath("/work/company-platform-staging/web", 28)).toBe("…ompany-platform-staging/web");
+    expect(shortPath("/srv", 4)).toBe("/srv");
+    for (const path of ["/", "/srv", "/a/very-long-folder-name", home + "/プロジェクト/とても長いフォルダー名/ウェブ", "/x/👩‍👩‍👧👩‍👩‍👧/web"]) {
+      for (let width = 1; width < 40; width++) expect(Bun.stringWidth(shortPath(path, width))).toBeLessThanOrEqual(width);
+    }
+    expect(shortPath("/tmp/\x1b[31mred")).not.toContain("\x1b");
+    const tree = { ...room(), cwd: home + "/work/trees/main", units: room().units.slice(0, 2) };
+    const show = (width: number, height: number) => Bun.stripANSI(renderDashboard({ rooms: [tree], room: 0, unit: 0, note: "", warnings: [] }, width, height));
+    for (const [width, height] of [[222, 67], [140, 36], [84, 24]]) {
+      expect(show(width, height)).toContain("Directory  ~/work/trees/main ");
+      expect(show(width, height)).toMatch(/Branch +abg\/main, worktree from main aaaaaaaa/);
+    }
+    for (const [width, height] of [[60, 20], [45, 12]]) expect(show(width, height)).toContain("/trees/main, branch abg/main");
+  });
+
+  test("two projects with one name stay distinct in the header and the question", () => {
+    const long = "/work/" + "a".repeat(75);
+    for (const [one, two] of [["/work/company-platform-production/web", "/work/company-platform-staging/web"], [long + "-prod/web", long + "-test/web"]]) {
+      const rooms = [one, two].map(project => ({ ...room(), project, cwd: project, dir: "/state" + project, base: null, units: room().units.slice(0, 2) }));
+      const tail = (path: string) => path.slice(-12);
+      for (const [width, height] of [[222, 67], [308, 41], [120, 30]]) {
+        for (const [index, path] of [one, two].entries()) {
+          expect(Bun.stripANSI(renderDashboard({ rooms, room: index, unit: 0, note: "", warnings: [] }, width, height))).toContain(tail(path));
+        }
+      }
+      const ask = (index: number) => Bun.stripANSI(renderCloseMenu(closeRequest("project", rooms[index], undefined, rooms)!, 120, 30, []));
+      expect(ask(0)).toContain(tail(one));
+      expect(ask(1)).toContain(tail(two));
+    }
   });
 
   test("chat recovery appears in the activity column until a client reports progress", () => {
@@ -323,7 +418,7 @@ describe("local dashboard", () => {
       expect(raw).not.toContain("\x1b]52;");
       expect(raw).not.toContain("\x1b[2J");
       // Long rules shrink to the panel instead of filling it line by line.
-      expect(text.match(/─+/g)).toHaveLength(1);
+      expect(text.match(/─{33,}/g)).toHaveLength(1);
       expect(text).toContain("1 needs you, 1 working, 1 idle");
       expect(text).toMatch(/ {4}(word )*last-word/);
       const labels = { r: "R Rename", g: "G Change objective", "+": "+ Add agent", l: "L Label", p: "P Permissions", x: "X Stop", q: "Q Detach" };
@@ -435,7 +530,7 @@ describe("local dashboard", () => {
     const question = Array.from({ length: 40 }, (_, i) => "question " + i);
     const view = { rooms: [team()], room: 0, unit: 1, note: "", warnings: [], screen: { socket: "/tmp/abg-codex/pty", lines: question } };
     const amber = `48;2;${palette.amber}m`;
-    for (const [width, height, note] of [[222, 67, ""], [140, 32, ""], [140, 32, "Something happened."], [100, 30, "Something happened."]] as const) {
+    for (const [width, height, note] of [[222, 67, ""], [140, 32, ""], [140, 32, "Something happened."], [100, 30, "Something happened."], [100, 29, "Something happened."]] as const) {
       view.note = note;
       const frame = renderDashboard(view, width, height);
       const text = Bun.stripANSI(frame);
@@ -447,6 +542,15 @@ describe("local dashboard", () => {
       view.rooms[0].units[1].state = "idle";
       expect(renderDashboard(view, width, height)).not.toContain(amber);
       view.rooms[0].units[1].state = "asking";
+    }
+    // The tightest case: many agents, a long objective and a message at once.
+    const [full] = view.rooms;
+    full.goal = "A long goal that needs more than one line. ".repeat(6);
+    full.units.push(...room().units.slice(0, 6));
+    full.units[1].unread = 1;
+    view.note = "Something happened.";
+    for (const width of [68, 96, 110]) for (const height of [38, 39, 40, 41, 43, 44, 48]) {
+      expect(Bun.stripANSI(renderDashboard(view, width, height))).toContain("question 39");
     }
     const { frame } = roomSidebar(view.rooms[0], "claude", 120, 30);
     expect(frame.split(amber)).toHaveLength(2);

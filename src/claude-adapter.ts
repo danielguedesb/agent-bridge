@@ -12,7 +12,7 @@
  *   - "reply"   (msg: BridgeMessage) — Claude used the reply tool
  */
 
-import { TEAM_TOOLS, type TeamConnection } from "./team/tools";
+import { resultText, TEAM_TOOLS, type TeamConnection } from "./team/tools";
 import { TEAM_INSTRUCTIONS, PAIR_INSTRUCTIONS } from "./collaboration-content";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -562,7 +562,7 @@ export class ClaudeAdapter extends EventEmitter {
       if (team && TEAM_TOOLS.some(tool => tool.name === name)) {
         try {
           const result = await team.call(name, args, () => !signal?.aborted);
-          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+          return { content: [{ type: "text", text: resultText(result) }] };
         } catch (error) {
           return { isError: true, content: [{ type: "text", text: String(error) }] };
         }

@@ -91,7 +91,7 @@ describe("pair team", () => {
     // replace what was there, so none of them may call itself harmless.
     const hints = (field: "readOnlyHint" | "destructiveHint" | "openWorldHint") =>
       TEAM_TOOLS.filter(t => t.annotations[field]).map(t => t.name);
-    expect(hints("readOnlyHint")).toEqual(["team_status"]);
+    expect(hints("readOnlyHint")).toEqual(["team_status", "team_skill"]);
     expect(hints("destructiveHint")).toEqual(["team_claim", "team_handoff", "team_accept", "team_assign", "team_update", "team_inbox"]);
     expect(hints("openWorldHint")).toEqual([]);
   });

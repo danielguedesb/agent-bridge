@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { computeBaseDir } from "../pair-resolver";
 import { clientArgs, clientEnv, DIR, kickoff, resolveClient, SESSION } from "../team/clients";
+import { skillList, skillText } from "../team/skills";
 import { TeamStore } from "../team/store";
 import { withLineupLock } from "../team/lineup";
 import { TeamTools, teamStatus } from "../team/tools";
@@ -25,6 +26,7 @@ Use --no-instructions before CLIENT to skip updating CLAUDE.md and AGENTS.md in 
 
 Use --room NAME or --pair NAME before the action to select another room.
   abg team [status]                Show goal, driver, members, work, unread counts and delivery status
+  abg team skill [NAME]            List the built-in room skills or read one
   abg team goal TEXT               Set a new shared goal as operator. Clears assignments and mail
   abg team driver ID               Override the driver as operator
   abg team mcp ID [CLIENT]         Connect a standalone stdio MCP client
@@ -229,6 +231,12 @@ export async function runTeam(args: string[]) {
   if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") return console.log(HELP);
   const { pairFlag, rest } = options(args, false);
   const [action = "status", ...values] = rest;
+  if (action === "skill") {
+    // The same text in every room, so it needs neither a room nor a session.
+    if (values.length > 1) throw new Error("Usage: abg team skill [NAME]");
+    return console.log(values.length ? skillText(values[0])
+      : skillList().map(({ name, description }) => `${name}\n  ${description}`).join("\n"));
+  }
   const session = process.env[SESSION];
   const inherited = process.env[DIR];
   if (session || inherited) {

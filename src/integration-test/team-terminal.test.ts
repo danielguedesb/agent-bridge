@@ -828,7 +828,7 @@ fi
     const view = attachDashboard();
     try {
       await view.visible("/ main");
-      await view.click("○ main", false, 22);
+      await view.click("○ main", false, 18);
       await view.visible("▌  Room");
       await view.click("Esc Cancel");
       await view.visible("/ main");

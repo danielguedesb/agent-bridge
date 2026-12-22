@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ClaudeAdapter } from "../claude-adapter";
 import { DIR, SESSION } from "../team/clients";
+import { skillList, skillText } from "../team/skills";
 import { TeamStore } from "../team/store";
 import { TeamConnection } from "../team/tools";
 
@@ -41,7 +42,7 @@ describe("local team MCP", () => {
     const worker = await connect("one", "claude");
     const reviewer = await connect("two", "claude");
     const names = (await worker.listTools()).tools.map(t => t.name).sort();
-    expect(names).toEqual(["team_accept", "team_assign", "team_claim", "team_handoff", "team_inbox", "team_send", "team_status", "team_update"]);
+    expect(names).toEqual(["team_accept", "team_assign", "team_claim", "team_handoff", "team_inbox", "team_send", "team_skill", "team_status", "team_update"]);
     await worker.callTool({ name: "team_claim", arguments: { goal: "Review output" } });
     expect(store.status().driver).toBe("one");
     const denied = await reviewer.callTool({ name: "team_claim" });
@@ -61,6 +62,21 @@ describe("local team MCP", () => {
     expect(store.status()).toMatchObject({ driver: null, units: [{ id: "one" }] });
     await worker.close();
     expect(store.status().units).toEqual([]);
+  });
+
+  test("room skills list and read by name without changing the team", async () => {
+    const client = await connect("one");
+    const before = store.status();
+    const read = async (args?: Record<string, unknown>) => {
+      const { isError, content } = await client.callTool({ name: "team_skill", arguments: args });
+      return { isError, text: (content as { text: string }[])[0].text };
+    };
+    expect(await read()).toEqual({ isError: undefined, text: JSON.stringify(skillList()) });
+    expect(await read({ name: "panel" })).toEqual({ isError: undefined, text: skillText("panel") });
+    for (const name of ["unknown", "../panel", "", null]) {
+      expect(await read({ name })).toEqual({ isError: true, text: "Error: No such room skill. Choose one of: panel, proposals, catch-up." });
+    }
+    expect(store.status()).toEqual(before);
   });
 
   test("a server whose identity was inherited outside its room answers every tool with the reason", async () => {

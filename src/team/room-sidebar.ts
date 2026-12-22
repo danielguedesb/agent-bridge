@@ -87,10 +87,19 @@ export function inboxLabel(unread: number, wake: boolean) {
   return wake ? (count ? count + " !" : "!") : count;
 }
 
-/** A path as people write it. */
-export function shortPath(path: string) {
+/** A path as people write it. In a narrow place the first folders go, because
+ * the last ones tell projects apart. The last two only lose characters: for
+ * /shop-production/web and /shop-staging/web, the name alone says nothing. */
+export function shortPath(path: string, width = Infinity) {
   const home = homedir();
-  return path === home || path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
+  const full = clean(path === home || path.startsWith(home + "/") ? "~" + path.slice(home.length) : path);
+  if (Bun.stringWidth(full) <= width) return full;
+  let rest = full;
+  while (rest && Bun.stringWidth(rest) >= width) {
+    const next = rest.indexOf("/", 1);
+    rest = next > 0 && rest.indexOf("/", next + 1) > 0 ? rest.slice(next) : [...rest].slice(1).join("");
+  }
+  return "…" + rest;
 }
 
 export function roomTitle(room: RoomView, width: number, background = colors.bg) {

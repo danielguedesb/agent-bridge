@@ -1,7 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { TEAM_INSTRUCTIONS, TEAM_TOOLS, TeamTools } from "./tools";
+import { resultText, TEAM_INSTRUCTIONS, TEAM_TOOLS, TeamTools } from "./tools";
 
 export async function serveTeam(tools: Pick<TeamTools, "call">, onClose: () => void,
     onCodexSession?: (id: unknown) => void, instructions = TEAM_INSTRUCTIONS) {
@@ -16,7 +16,7 @@ export async function serveTeam(tools: Pick<TeamTools, "call">, onClose: () => v
       // subagent. Its threadId could point to a child conversation.
       if (params._meta?.sessionId) onCodexSession?.(params._meta.sessionId);
       const result = await tools.call(params.name, params.arguments, () => !closing && !signal.aborted);
-      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      return { content: [{ type: "text", text: resultText(result) }] };
     } catch (error) {
       return { isError: true, content: [{ type: "text", text: String(error) }] };
     }

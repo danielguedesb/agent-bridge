@@ -9,6 +9,7 @@ import { delimiter, dirname, join } from "node:path";
 import { parseRun } from "../cli/team";
 import { derivePairId, resolvePair } from "../pair-registry";
 import { DIR, SESSION } from "../team/clients";
+import { skillList, skillText } from "../team/skills";
 import { TeamStore } from "../team/store";
 import { TeamConnection } from "../team/tools";
 import { planWorkspace } from "../team/workspace";
@@ -182,6 +183,24 @@ exec sleep 30
     expect(preview).toMatchObject({ name: "main", existing: false, clients: ["claude", "agy"] });
     const selected = run(["start", "agy", "agy", "codex", "--room", "ui", "--save", "--plan"]);
     expect(selected).toMatchObject({ name: "ui", clients: ["agy", "agy", "codex"] });
+    expect(existsSync(state)).toBe(false);
+  });
+
+  test("team skill needs no room or session and reads by exact name only", () => {
+    writeFileSync(join(cwd, "panel"), "unrelated file");
+    const sessions: Record<string, string>[] = [{}, { [DIR]: join(root, "gone"), [SESSION]: "offline" }];
+    for (const session of sessions) {
+      const list = invoke(["team", "skill"], session);
+      expect(list).toMatchObject({ status: 0, stderr: "" });
+      for (const { name, description } of skillList()) expect(list.stdout).toContain(`${name}\n  ${description}\n`);
+      expect(invoke(["team", "skill", "panel"], session)).toMatchObject({ status: 0, stdout: skillText("panel") + "\n" });
+      for (const name of ["unknown", "./panel", ""]) {
+        const { status, stdout, stderr } = invoke(["team", "skill", name], session);
+        expect({ status, stdout }).toEqual({ status: 1, stdout: "" });
+        expect(stderr).toContain("No such room skill. Choose one of: panel, proposals, catch-up.");
+      }
+    }
+    expect(invoke(["team", "skill", "panel", "extra"]).stderr).toContain("Usage: abg team skill [NAME]");
     expect(existsSync(state)).toBe(false);
   });
 

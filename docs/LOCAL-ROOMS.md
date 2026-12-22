@@ -60,6 +60,8 @@ This behavior applies to new interactive `claude`, `codex` and `agy` teammates w
 
 The dashboard shows your rooms, the selected room's objective and agents, and the details of the selected agent. From 160 columns the details have a panel of their own on the right. In a narrower window they are below the list, and below 85 columns the list of rooms is hidden.
 
+In the list of rooms, each project is a heading with a slash, such as `web/`, and its rooms are indented below it. **Directory** at the top of the selected room is where its agents work. For a room with its own worktree, that is another folder than the project's.
+
 If the window has the space, the details end with a view of the agent's terminal. It shows the last lines as plain text, about once a second, so you can follow the work or read a question before you open the agent. You can't scroll or type in it. Click it or press **Enter** to open the terminal. An agent that you haven't opened yet has no view.
 
 Solid amber always means that an agent waits for you. Red means that something failed, such as a delivery.
@@ -227,6 +229,7 @@ Always check status and drain the inbox before editing and before finishing. Whi
 | `team_inbox` | `abg team inbox 15` |
 | `team_handoff` | `abg team handoff codex "Continue with the reproduction"` |
 | `team_accept` | `abg team accept` |
+| `team_skill` | `abg team skill` or `abg team skill panel` |
 
 Send to an exact ID or use `all` for all other live members. Assignments notify their recipients. The inbox holds 100 messages per recipient, returns up to 20 at a time and can wait up to 30 seconds. A full inbox rejects the whole delivery. A message holds at most 4,000 characters. A longer one is refused, and the sender is told to send a digest.
 
@@ -245,6 +248,22 @@ A published skill is a folder on this machine. Teammates read it and run the ski
 The room remembers each list, so an agent that hasn't started yet still shows what it had. `team_status` marks such a list `earlier`. The list is the agent's own word. AgentBridge doesn't check it.
 
 This suits occasional requests. If an agent needs a connector all the time, set it up in that agent's own client.
+
+### Room skills
+
+Every room comes with three procedures for work that takes more than one agent. Ask any agent for one in your own words:
+
+| Skill | Ask for example | What you get |
+| --- | --- | --- |
+| `panel` | "Have the team review this change." | Each free teammate reviews on its own. The driver checks every finding and gives you a verdict with proposed fixes. It changes files only if the work is its own or you ask for fixes. |
+| `proposals` | "Get proposals from the team for the new cache." | Teammates propose before they see each other's ideas. The driver merges them, has the result criticized once and ends with one recommendation. Nothing gets built before you agree. |
+| `catch-up` | "Catch me up on this room." | What needs you, what is done, what is in progress and what is blocked. |
+
+Agents read a skill with `team_skill` when they need it. AgentBridge installs nothing in your clients and writes no skill files. To read one yourself, run `abg team skill panel`.
+
+A panel or a round of proposals uses the quota of every agent that takes part, and it can start agents that haven't started yet. Agents that are busy or waiting for you are left out.
+
+Your own skills keep working as before. If one of them asks for several reviewers or models, the agent asks its teammates in the room. To give a skill of yours to every agent, install it in each client, or let the agent that has it [list its folder](#use-what-a-teammate-has).
 
 If two workers would own overlapping paths in the same room, the driver gets `assigned: null` and the conflicting paths. The original assignments stay in place. Divide the paths and retry. Reviewers can read a worker's files. The bridge checks declared paths, while clients retain their native filesystem access.
 

@@ -36,5 +36,6 @@ These notes summarize the original design discussions and incident reports. The 
 - [Room terminal input test plan](test-plans/15-room-terminal-input.md)
 - [Room identity test plan](test-plans/16-room-identity.md)
 - [Shared access and agent control test plan](test-plans/17-shared-access.md)
+- [Room skills test plan](test-plans/18-room-skills.md)
 - [Three-machine verification](10-deployment.md#verify-three-machines)
 - [Recording the demo](demo/RECORDING.md)

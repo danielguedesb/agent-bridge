@@ -202,22 +202,40 @@ function dimmed(frame: string) {
 
 /** The rooms by project. Each gets a line about its agents while all fit. */
 function roomList(view: View, width: number, height: number) {
-  const { cell, ink, muted, faint, accent, amber, red, pane, focus } = palette;
+  const { cell, ink, white, muted, faint, accent, amber, red, pane, focus, rule } = palette;
   const lines: { text: string; room?: number; close?: CloseTarget }[] = [];
   const projects = new Set(view.rooms.map(room => room.project)).size;
-  const roomy = width >= 22 && projects * 2 + view.rooms.length * 3 <= height;
-  const indent = width < 22 ? 2 : 3;
+  const roomy = width >= 22 && projects * 2 + view.rooms.length * 3 < height;
+  const margin = width < 22 ? 1 : 3;
+  // Rooms belong to the project above them.
+  const indent = margin + (width < 22 ? 1 : 2);
+  // The close button keeps the same distance to the edge as the text.
+  const end = width < 22 ? 0 : 2;
   let active = 0;
   let previous = "";
+  let above = pane;
+  /** The row between two entries. The highlight takes a quarter of it. Only the
+   * lower part is drawn: many fonts leave a gap above a block, few below it. */
+  const seam = (below: string, room: number) => {
+    lines.push({ room, text: cell(above === below ? "" : (below === focus ? "▂" : "▆").repeat(width), width, below, above) });
+    above = below;
+  };
   for (const [index, room] of view.rooms.entries()) {
     if (room.project !== previous) {
-      if (previous || height >= 20) lines.push({ text: cell("", width, muted, pane) });
-      lines.push({ text: cell(" ".repeat(indent) + basename(room.project), width - 3, muted, pane) + cell(" × ", 3, faint, pane),
+      // The edge of a highlight separates two projects as well as a line does.
+      if (above === focus) seam(pane, index - 1);
+      else if (roomy) lines.push({ text: cell(" ".repeat(margin) + "─".repeat(width - margin * 2), width, rule, pane) });
+      else if (previous || height >= 20) lines.push({ text: cell("", width, muted, pane) });
+      // The slash says directory, as in a file listing.
+      const name = " ".repeat(margin) + basename(room.project);
+      const size = Math.min(Bun.stringWidth(clean(name)), width - 4 - end);
+      lines.push({ text: cell(name, size, white, pane, true) + cell("/", width - 3 - end - size, muted, pane) + cell(" × ", 3 + end, faint, pane),
         close: { close: "project", index } });
       previous = room.project;
-    } else if (roomy) lines.push({ text: cell("", width, muted, pane) });
+    }
     const current = index === view.room;
     const color = current ? focus : pane;
+    if (roomy) seam(color, above === focus ? index - 1 : index);
     const close = current ? { close: "room" as const, index } : undefined;
     const unread = room.units.reduce((n, member) => n + member.unread, 0);
     const wake = room.units.some(undelivered);
@@ -226,15 +244,16 @@ function roomList(view: View, width: number, height: number) {
     const bar = cell(current ? "▌" : "", indent, accent, color);
     if (current) active = lines.length;
     lines.push({ room: index, close, text: bar + cell(mark.glyph, 2, mark.color, color, true)
-      + cell(room.name, width - label.length - indent - 6, room.units.length || current ? ink : muted, color, current || mark.color === amber)
+      + cell(room.name, width - label.length - indent - 6 - end, room.units.length || current ? ink : muted, color, current || mark.color === amber)
       + cell(label ? " " + label : "", label.length + 1, wake ? red : muted, color, wake)
-      + cell(current ? " × " : "", 3, muted, color) });
+      + cell(current ? " × " : "", 3 + end, muted, color) });
     if (!roomy) continue;
     const [state] = room.units.length ? countStates(room) : [];
     const words = state ? state.text.replace(/, $/, "") + (unread && !wake && state.color === muted ? `, ${unread} unread` : "") : "Stopped";
     lines.push({ room: index, text: bar + cell("  " + words, width - indent, state?.color ?? muted, color) });
   }
-  return { lines, active };
+  if (above === focus) seam(pane, view.room);
+  return { lines, active, end };
 }
 
 export function renderDashboard(view: View, width: number, height: number, targets: DashboardTarget[] = []): string {
@@ -297,7 +316,15 @@ export function renderDashboard(view: View, width: number, height: number, targe
   if (selected) {
     between([{ text: basename(selected.project) + " / ", color: muted }, { text: selected.name, color: white, bold: true }],
       [{ text: "R Rename", key: "r" }]);
-    line((selected.branch || "No branch") + (selected.base ? ` from ${selected.base} ${selected.commit?.slice(0, 8)}, worktree` : " in") + " " + shortPath(selected.cwd), muted);
+    const branch = (selected.branch || "none") + (selected.base ? `, worktree from ${selected.base} ${selected.commit?.slice(0, 8)}` : "");
+    const folder = (rest: number) => shortPath(selected.cwd, Math.max(20, content - rest));
+    if (height >= 44) {
+      between([{ text: "Directory  ", color: muted }, { text: folder(11) }], []);
+      between([{ text: "Branch     ", color: muted }, { text: branch }], []);
+    } else if (spacious) {
+      // A second line could cost the question of a waiting agent its place.
+      between([{ text: "Directory  ", color: muted }, { text: folder(22 + Bun.stringWidth(branch)) }, { text: "   Branch  ", color: muted }, { text: branch }], []);
+    } else line(folder(9 + Bun.stringWidth(branch)) + ", branch " + branch, muted);
     const shared = view.rooms.filter(r => r !== selected && r.units.length && checkoutRoot(r) === checkoutRoot(selected));
     if (shared.length) line("Shares its files with " + shared.map(r => r.name).join(", "), muted);
     for (const warning of view.warnings.slice(0, 2)) line("! " + warning, amber);
@@ -427,8 +454,8 @@ export function renderDashboard(view: View, width: number, height: number, targe
       const entry = i >= start ? names.lines[first + i - start] : undefined;
       if (!view.prompt && entry) {
         const { room, close } = entry;
-        if (close) targets.push({ x: sidebar - 2, y: i + 1, width: 3, ...close });
-        if (room !== undefined) targets.push({ x: 1, y: i + 1, width: close ? sidebar - 3 : sidebar, room });
+        if (close) targets.push({ x: sidebar - 2 - names.end, y: i + 1, width: 3, ...close });
+        if (room !== undefined) targets.push({ x: 1, y: i + 1, width: close ? sidebar - 3 - names.end : sidebar, room });
       }
       output += i === start - 1 ? cell("   AgentBridge", sidebar, accent, pane, true) : entry?.text ?? cell("", sidebar, muted, pane);
     }

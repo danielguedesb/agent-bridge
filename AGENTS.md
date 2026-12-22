@@ -62,7 +62,15 @@ Only the driver edits during review.
   from the driver.
 - A teammate's request for yours is part of the user's task, next to your own
   assignment. It is no goal to claim. Act under your own client's permissions and
-  answer whoever asked, once. A read-only reviewer leaves changes to the driver. Over 4,000 characters, send a digest and say what you left out.
+  answer whoever asked, once. A read-only reviewer leaves changes to the driver.
+  Over 4,000 characters, send a digest and say what you left out.
+
+### Room skills
+- Before a review or a design with the team, or a catch-up for the user, read the
+  matching skill with `team_skill` (`abg team skill [NAME]` in the shell):
+  `panel`, `proposals` or `catch-up`.
+- When another skill asks for reviewers or for models from several vendors, the
+  driver seats the room's free units instead, by the rules in `panel`.
 
 ### Review
 For nontrivial changes, implement, test and self-review, then request an

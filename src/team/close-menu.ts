@@ -77,7 +77,7 @@ export function renderCloseMenu(request: CloseRequest, width: number, height: nu
   let first = -1;
   if (action === "forget") {
     heading();
-    line(shortPath(room.project));
+    line(shortPath(room.project, inner));
     line();
     line(stopping ? progress : `Forget room ${room.name}?`, white, true);
     line(total ? "Stops " + agents + "." : "No running agents.");
@@ -107,7 +107,7 @@ export function renderCloseMenu(request: CloseRequest, width: number, height: nu
       project: `Close project ${basename(room.project)}?`, all: "Close all rooms?",
     };
     line(title[action] ?? (pinned ? `Lift the limit on ${name}?` : `Limit ${name} to its own permissions?`), white, true);
-    line(!access ? shortPath(room.project)
+    line(!access ? shortPath(room.project, inner)
       : !pinned ? "AgentBridge won't ask for full access, even with AGENTBRIDGE_SAFE=0."
       : process.env.AGENTBRIDGE_SAFE === "0" ? "It starts with full access, because of AGENTBRIDGE_SAFE=0."
       : "Full access also needs AGENTBRIDGE_SAFE=0 here.");
