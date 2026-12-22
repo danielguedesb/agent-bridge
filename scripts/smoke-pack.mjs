@@ -119,6 +119,7 @@ function main() {
     "plugins/agentbridge/server/daemon.js",
     "package.json",
     "README.md",
+    "install.sh", // abg update runs it
     "scripts/install-safety.cjs",
     "scripts/postinstall.cjs",
     ...binTargets,

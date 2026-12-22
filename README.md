@@ -2,32 +2,47 @@
 
 Run **Claude Code, Codex, Google Antigravity** or several copies of the same client as one team in one terminal. Each keeps its own interface, tools and permissions. A room gives them one objective, one folder and a way to ask each other for help. You talk to one agent, and it brings in the others.
 
-**[Install it](#quick-install)**, then run `abg start` in your project.
+**[Install it](#install)**, then run `abg start` in your project.
 
 <img src="assets/readme-demo.gif" alt="A room with Claude Code, Codex and Antigravity. The user asks Claude Code to fix ticket SHOP-212. Codex reads the ticket for it, Antigravity changes the receipt, Claude Code changes the prices, Codex reviews, and Claude Code reports the result." width="100%">
 
 *A real session, shortened to 37 seconds. [How we recorded it](docs/demo/RECORDING.md).*
 
-## Quick install
-
-You need macOS or Linux, Git, [Bun](https://bun.sh) 1.3.11 or newer, and at least one of `claude`, `codex` or `agy`, signed in.
+## Install
 
 ```bash
-git clone https://github.com/danielguedesb/agent-bridge ~/.agent-bridge &&
-cd ~/.agent-bridge &&
-bun install --frozen-lockfile --ignore-scripts &&
-bun run build:cli &&
-bun link &&
-abg --version
+curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh
 ```
 
-If your shell can't find `abg`, add Bun's folder to your `PATH`: `export PATH="$HOME/.bun/bin:$PATH"`.
-
-Don't install it from npm. The package `@raysonmeng/agentbridge` is the original project and has no rooms.
+You need macOS or Linux and at least one of `claude`, `codex` or `agy`, signed in. [The script](install.sh) installs the [latest release](https://github.com/danielguedesb/agent-bridge/releases/latest) as a global [Bun](https://bun.sh) package. If you don't have Bun, it installs that first, which needs `unzip` on Linux.
 
 **Or let your coding agent do it.** Paste this:
 
-> Install AgentBridge for me. Follow "Quick install" and "For coding agents" in https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/README.md
+> Install AgentBridge for me. Follow "Install" and "For coding agents" in https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/README.md
+
+Don't install it from npm. The package `@raysonmeng/agentbridge` is the original project and has no rooms.
+
+### Update
+
+```bash
+abg update
+```
+
+Agents that are running keep the old version until you restart them.
+
+### Uninstall
+
+```bash
+abg kill all
+bun remove -g @danielguedesb/agentbridge
+```
+
+The first command stops every room. These stay until you delete them:
+
+- **Room data:** `~/Library/Application Support/AgentBridge` on macOS, `~/.local/state/agentbridge` on Linux. Rooms that you started with `--worktree` keep their working copy there too, so save that work first.
+- **Project files:** the section between `AgentBridge:start` and `AgentBridge:end` in `CLAUDE.md` and `AGENTS.md`.
+- **Claude Code plugin:** only if you set up the classic pair. [Remove it](docs/CLASSIC-PAIR.md#manual-plugin-install) with `claude`.
+- **Bun:** if nothing else needs it, delete `~/.bun` and its lines in your shell profile.
 
 ## Quick start
 
@@ -81,14 +96,6 @@ cd /path/to/your-project && abg start
 | **F7** | Full screen on and off. In full screen, Ctrl+S and Ctrl+A go to the client |
 | **Ctrl+Q** | Close menu |
 
-### Update
-
-```bash
-cd ~/.agent-bridge && git pull && bun install --frozen-lockfile --ignore-scripts && bun run build:cli
-```
-
-Running agents keep the old version until you restart them.
-
 ## What to ask for
 
 Say it to any agent in your own words.
@@ -117,15 +124,15 @@ Facts for an LLM that installs, runs or explains AgentBridge.
 
 **To install it and open a room for the user:**
 
-1. Remember the user's project folder. Check `command -v abg agentbridge` and whether `~/.agent-bridge` exists. If any of them does, ask before you replace it.
-2. Run "Quick install". Then `abg start --help` must list `--room`. If it doesn't, another version comes first in `PATH`.
+1. Remember the user's project folder. If `command -v abg || command -v agentbridge` finds something, ask before you replace it.
+2. Run the command under "Install". It prints the version that it installs, and its last lines say what is left to do. In the same shell you may need `export PATH="$HOME/.bun/bin:$PATH"`. Then `abg --version` must print that version. If it doesn't, another `abg` comes first in `PATH`.
 3. Go back to the project folder and run `abg start --plan`. It prints JSON, creates no room and starts no client. Check `cwd`, and tell the user what would start: `clients` is the whole team, `launch` the agents that are missing now.
 4. Ask the user to run `abg start` in their own terminal. The dashboard and the first trust and login prompts need a person. If the user wants you to start it, make sure that `AGENTBRIDGE_SAFE` isn't set to `0`, run `abg start --detach` and tell them to open it with `abg attach`.
 
 **Ask the user first** before each of these:
 
 - `abg stop` and `abg kill` end running work. `abg kill` stops the rooms and classic pairs that belong to the current folder. `abg kill all` stops those of every folder. Clients that you started in their own terminals keep running.
-- `bun run install:global` does the same as `abg kill all` at the end. For an update, use the command under "Update".
+- `bun run install:global` in a checkout does the same as `abg kill all` at the end. For an update, use `abg update`. It stops nothing.
 - `AGENTBRIDGE_SAFE=0` asks for full access, so most approval prompts disappear.
 
 **Words:** a *room* has one objective and one folder. An *agent* or *unit* is one client session with an ID such as `codex` or `agy-2`. The *driver* leads and is the only one who assigns work. *Workers* edit the paths they are assigned, and *reviewers* only read.

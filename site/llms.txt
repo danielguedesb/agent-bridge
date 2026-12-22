@@ -4,7 +4,7 @@ This fork builds on [the original Claude Code and Codex bridge](https://github.c
 
 AgentBridge is a local, MIT-licensed CLI for coding teams. Each client retains its own context, model, tools, skills, permissions and native interface. The user can set the goal and choose the driver. Clients coordinate through explicit messages, assignments and independent reviews.
 
-- [Repository and setup](https://github.com/danielguedesb/agent-bridge#quick-install)
+- [Repository and setup](https://github.com/danielguedesb/agent-bridge#install)
 - [Facts and safety rules for coding agents](https://github.com/danielguedesb/agent-bridge#for-coding-agents)
 - [Local rooms](https://github.com/danielguedesb/agent-bridge/blob/master/docs/LOCAL-ROOMS.md)
 - [Cross-machine rooms](https://github.com/danielguedesb/agent-bridge/blob/master/docs/manual/manual-en.md)
@@ -12,7 +12,7 @@ AgentBridge is a local, MIT-licensed CLI for coding teams. Each client retains i
 
 ## Local teams
 
-The source build uses Bun 1.3.11 or newer. The dashboard runs on macOS and Linux. Each managed interactive client owns a pseudo-terminal. The npm package `@raysonmeng/agentbridge` is the original project and has no rooms.
+Install it with `curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh` and update it with `abg update`. It runs on Bun 1.3.11 or newer, which the script adds if it is missing. The dashboard runs on macOS and Linux. Each managed interactive client owns a pseudo-terminal. The npm package `@raysonmeng/agentbridge` is the original project and has no rooms.
 
 - `abg start` opens the dashboard and starts the first built-in client. In a new project it opens the `main` room in your current checkout. Existing rooms keep their location, including older worktrees. Reopen an older `default` room with `abg start --room default`.
 - Each room automatically remembers its own lineup. `abg start --room potato claude codex agy agy` requests at least one Claude Code, one Codex and two Antigravity clients. Repeating the command adds only missing clients. A shorter list keeps extras.

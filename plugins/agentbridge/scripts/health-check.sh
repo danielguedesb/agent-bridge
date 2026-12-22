@@ -124,8 +124,8 @@ fi
 printf '%s' "$now" >"$stamp_file" 2>/dev/null || true
 
 # In-session plugin-update reminder: compare the INSTALLED plugin version against
-# the latest npm version cached by the CLI notifier (src/update-notifier.ts). This
-# is how a user who updated the npm CLI but not the plugin learns of the mismatch
+# the latest release cached by the CLI notifier (src/update-notifier.ts). This
+# is how a user who updated the CLI but not the plugin learns of the mismatch
 # from inside Claude Code. Best-effort + silent: never blocks the hook.
 plugin_notice=""
 if command -v bun >/dev/null 2>&1 && [ -n "${CLAUDE_PLUGIN_ROOT:-}" ]; then

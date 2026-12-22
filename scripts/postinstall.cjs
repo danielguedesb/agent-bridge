@@ -2,7 +2,8 @@
 
 /**
  * postinstall: verify Bun, register marketplace, install plugin.
- * Runs after `npm install -g @raysonmeng/agentbridge`.
+ * Used by `bun run install:global` for local builds. GitHub release packages
+ * omit the postinstall hook.
  *
  * All steps are best-effort — a failure here does not block the npm install.
  * Users can always fall back to `abg init` for manual setup.

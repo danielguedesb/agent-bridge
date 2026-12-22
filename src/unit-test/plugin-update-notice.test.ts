@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 describe("plugin-update-notice.mjs", () => {
-  test("prints a reminder when npm latest is newer than the installed plugin", () => {
+  test("prints a reminder when the latest release is newer than the installed plugin", () => {
     const { stateDir, pluginJson } = setup("0.1.9", "0.1.6");
     const out = run(stateDir, pluginJson);
     expect(out).toContain("plugin update available");

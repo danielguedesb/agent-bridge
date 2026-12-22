@@ -38,19 +38,30 @@ describe("bundle-commit shared extractor", () => {
   });
 });
 
-describe("release chain rebuilds plugin bundles on version bump", () => {
-  test("release.sh bumps bundles with the pinned commit stamp and commits them", () => {
-    const script = readFileSync(join(ROOT, "scripts/release.sh"), "utf-8");
-    expect(script).toContain("AGENTBRIDGE_BUILD_COMMIT_OVERRIDE=");
-    expect(script).toContain("bundle-commit.cjs");
-    // Per-file assertions (not one concatenated substring) so reformatting
-    // the git-add line cannot silently drop a bundle from the bump commit.
-    const gitAdd = script.slice(script.indexOf("git add"));
-    expect(gitAdd).toContain("plugins/agentbridge/server/bridge-server.js");
-    expect(gitAdd).toContain("plugins/agentbridge/server/daemon.js");
+describe("fork workflows", () => {
+  test("all legacy publication jobs run only upstream", () => {
+    for (const name of ["release-on-merge", "auto-release", "publish"]) {
+      const file = readFileSync(join(ROOT, ".github/workflows/" + name + ".yml"), "utf8");
+      const { jobs } = Bun.YAML.parse(file) as { jobs: Record<string, { if: string }> };
+      for (const job of Object.values(jobs)) {
+        expect(job.if).toMatch(/^github\.repository == 'raysonmeng\/agent-bridge'($| && )/);
+        if (name === "release-on-merge") {
+          expect(job.if).toContain("[skip release]");
+          expect(job.if).toContain("github-actions[bot]");
+          expect(job.if).toContain("chore(release):");
+        }
+      }
+    }
   });
 
-  test("release-on-merge workflow does the same", () => {
+  test("the CLA uses this fork's owner and agreement", () => {
+    const file = readFileSync(join(ROOT, ".github/workflows/cla.yml"), "utf8");
+    expect(file).toContain("allowlist: danielguedesb,");
+    expect(file.match(/danielguedesb\/agent-bridge\/blob\/master\/CLA.md/g)).toHaveLength(2);
+    expect(file).not.toContain("raysonmeng");
+  });
+
+  test("upstream workflow rebuilds both bundles with the pinned stamp", () => {
     const wf = readFileSync(join(ROOT, ".github/workflows/release-on-merge.yml"), "utf-8");
     expect(wf).toContain("AGENTBRIDGE_BUILD_COMMIT_OVERRIDE=");
     expect(wf).toContain("bundle-commit.cjs");

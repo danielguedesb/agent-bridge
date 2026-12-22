@@ -20,33 +20,18 @@ Reconnection adds two constraints. Replay buffered prompts only when the TUI is 
 
 ## Release procedure
 
-1. [release-on-merge.yml](../.github/workflows/release-on-merge.yml) checks a push to `master`, runs `bun run check`, synchronizes the patch version across the package, marketplace and plugin manifests, rebuilds the bundles and pushes a release commit.
-2. [auto-release.yml](../.github/workflows/auto-release.yml) handles a version change by creating the corresponding tag and GitHub release. If a tag already exists at a different revision, investigate the mismatch before publishing.
-3. [publish.yml](../.github/workflows/publish.yml) checks the released revision, builds the distributable package, starts the built CLI and checks the contents of the npm tarball. After publishing, it checks the registry and installs the published CLI to verify the version and startup. A failure at this last stage leaves the release live.
+This fork publishes one file, `agentbridge.tgz`, on [GitHub Releases](https://github.com/danielguedesb/agent-bridge/releases). The upstream release workflows skip this repository.
 
-### Required setup
-
-- Set the repository secret `RELEASE_PAT` to a fine-grained personal access token with `contents: write`. Both the version push and the release creation need the token so the next workflow runs. The default `GITHUB_TOKEN` would leave the release chain incomplete.
-- If branch protection applies, permit the release identity to push the version commit to `master`.
-- Set the `NPM_TOKEN` repository secret for the publishing step.
-
-### Version control
-
-Use `[skip release]` in the head commit message to skip an automatic bump. The workflow skips its own `chore(release):` commits, bot pushes and pushes that already changed the version. To prepare a coordinated minor or major release, run `bun run release:bump minor` or `bun run release:bump major`, check the generated artifacts, then submit the synchronized changes through the normal review process.
-
-Concurrent merges may ship together under one version. A failed push retries against the latest branch tip, up to three attempts, checking the tip again before bumping it. If the version already advanced, the workflow leaves it alone.
-
-### Test a global install
-
-The installer replaces the global package and stops managed sessions after successful installation. Save work first. Preview with `node scripts/install-global.mjs local --dry-run`.
+Start on a clean `master` that matches `origin/master`. Use the Bun version pinned in `package.json`.
 
 ```bash
-bun run install:global:local   # build, verify, pack and install this checkout
-bun run install:global:npm     # restore npm's latest package
+./scripts/release.sh patch --dry-run
 ```
 
-`install:global` is an alias for the local installer. When sessions are active, it asks on a terminal and refuses unattended installation unless forced. The npm postinstall hook also stops sessions on an explicit global install. `AGENTBRIDGE_POSTINSTALL_STOP=0` disables the hook's stop step and `=1` forces it. Ordinary local dependency installs leave sessions running.
+Choose `patch`, `minor` or `major`. The script bumps all three manifests in a temporary clone, rebuilds the plugin and CLI, runs the checks and tests a fresh install of the package locally. It prints the paths to the package and release notes. The dry run leaves your checkout untouched.
 
-The CLI and the Claude plugin have separate installation paths. To test a local plugin, run `bun src/cli.ts dev` from the checkout, then restart Claude Code or run `/reload-plugins`. Build the [committed bundles](adr-bundle-in-git.md) with the pinned Bun version.
+To publish, sign in with `gh auth login`, then run `./scripts/release.sh patch`. By default the notes list `feat` and `fix` commits since the last tag. Pass `--notes FILE` to supply your own. The script adds install and update commands either way.
 
-For custom ports or a pinned state directory, see [manual pair configuration](05-pairs.md#manual-configuration).
+Review the notes before confirming. With approval, the script commits the version and bundles, pushes `master` and `vX.Y.Z` together, creates the release and checks `abg --version` after installing from GitHub in an empty home directory. Use `--yes` only for an already approved release.
+
+If publication stops after the commit, follow the recovery instructions printed by the script. Reuse the same tag and tested package. If the final install check fails, the release is already live. Check the latest download and retry the install before considering another release.

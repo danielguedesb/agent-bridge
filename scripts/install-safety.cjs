@@ -29,6 +29,7 @@ const REQUIRED_ARTIFACTS = Object.freeze([
   "plugins/agentbridge/server/daemon.js",
   "package.json",
   "README.md",
+  "install.sh",
   "scripts/install-safety.cjs",
   "scripts/postinstall.cjs",
 ]);

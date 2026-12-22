@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { MARKETPLACE_NAME, PLUGIN_NAME } from "../cli";
+import { PROJECT } from "../project";
 
 /**
  * Single source of truth for the Claude Code plugin cache directory of this
@@ -17,7 +18,7 @@ export function pluginCacheRoot(home: string = homedir()): string {
 
 /**
  * Detect whether we are running from a real AgentBridge repository checkout
- * (as opposed to a globally installed npm package). Uses the SAME signal as
+ * (as opposed to a globally installed package). Uses the SAME signal as
  * `abg dev`: the published package does not ship the build scripts, so the
  * presence of `scripts/build-bundles.mjs` under the package root means "repo".
  *
@@ -29,13 +30,13 @@ export function isInsideRepoCheckout(projectRoot: string): boolean {
 }
 
 /**
- * The three marketplace install steps, sourced verbatim from README.md
- * "Install via Plugin Marketplace". Used by init's failure fallback (npm-global
- * context) and the `abg claude` preflight warning so both stay in sync with the
+ * The three marketplace install steps, as in docs/CLASSIC-PAIR.md "Manual
+ * plugin install". Used by init's failure fallback (outside a
+ * checkout) and the `abg claude` preflight warning so both stay in sync with the
  * documented marketplace name + plugin id.
  */
 export const MARKETPLACE_STEPS: readonly string[] = [
-  `/plugin marketplace add raysonmeng/agent-bridge`,
+  `/plugin marketplace add ${PROJECT}`,
   `/plugin install ${PLUGIN_NAME}@${MARKETPLACE_NAME}`,
   `/reload-plugins`,
 ];

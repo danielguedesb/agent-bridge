@@ -149,7 +149,7 @@ describe("CLI: claude plugin-cache preflight (fail-open)", () => {
     });
     expect(didWarn).toBe(true);
     expect(warned).toContain("abg init");
-    expect(warned).toContain("/plugin marketplace add raysonmeng/agent-bridge");
+    expect(warned).toContain("/plugin marketplace add danielguedesb/agent-bridge");
     // Fail-open: this is only a warning; runClaude continues to spawn after it.
     expect(warned).toContain("Launching anyway");
   });

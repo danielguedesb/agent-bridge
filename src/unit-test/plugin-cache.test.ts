@@ -52,7 +52,7 @@ describe("plugin-cache: isInsideRepoCheckout", () => {
 describe("plugin-cache: MARKETPLACE_STEPS", () => {
   test("matches README.md marketplace install steps verbatim", () => {
     expect(MARKETPLACE_STEPS).toEqual([
-      "/plugin marketplace add raysonmeng/agent-bridge",
+      "/plugin marketplace add danielguedesb/agent-bridge",
       "/plugin install agentbridge@agentbridge",
       "/reload-plugins",
     ]);

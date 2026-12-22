@@ -1,15 +1,15 @@
 /**
  * Update notifier (#auto-update).
  *
- * Tells the user when a newer stable AgentBridge is available on npm. Designed to
- * be correct-by-construction:
+ * Tells the user when a newer AgentBridge release is available. Designed to be
+ * correct-by-construction:
  *   - ZERO network on most runs: a notice is printed from a cached `latest`
  *     (populated by a prior run); the network is hit at most once per `interval`.
  *   - PROMPTS only for a cached upgrade on an interactive TTY. The prompt
  *     defaults to "no" after a short timeout so unattended launchers continue.
- *     Confirming runs the npm global update with inherited stdio; a successful
- *     update asks the user to rerun the command, while a failed update warns and
- *     continues the original launch.
+ *     Confirming does the same as `abg update`; a successful update asks the
+ *     user to rerun the command, while a failed update warns and continues the
+ *     original launch.
  *   - NON-INTERACTIVE remains non-blocking: CI, non-TTY, test, and opt-out envs
  *     never prompt; `AGENTBRIDGE_UPDATE_PROMPT=0` keeps the old pure notice.
  *   - SILENT on any failure (offline, 404, proxy, malformed JSON, timeout).
@@ -18,26 +18,23 @@
  *   - DISMISSIBLE per version: saying no records `dismissedVersion`, so the same
  *     version only gets a short reminder; a newer version asks again.
  *
- * npm is queried as the single authoritative source: the user running `abg`
- * installed the CLI from npm, and `scripts/check-plugin-versions.js` keeps the
- * package/plugin/marketplace versions equal, so npm's `dist-tags.latest` is a
- * faithful proxy for the plugin version too. The notice still surfaces both the
- * CLI (`npm i -g`) and plugin (`/plugin marketplace update`) upgrade paths.
+ * The latest GitHub release is the single authoritative source (see
+ * cli/update.ts). `scripts/check-plugin-versions.js` keeps the
+ * package/plugin/marketplace versions equal, so it is a faithful proxy for the
+ * plugin version too. The notice still surfaces both the CLI (`abg update`) and
+ * plugin (`/plugin marketplace update`) upgrade paths.
  */
 
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { atomicWriteJson } from "./atomic-json";
+import { cliInvocationName } from "./cli-invocation";
+import { latestRelease, update } from "./cli/update";
+import { VERSION } from "./project";
 import { StateDirResolver } from "./state-dir";
-import { isStableUpgrade, isStableVersion } from "./version-utils";
+import { isStableUpgrade } from "./version-utils";
 import { parsePositiveIntEnv } from "./env-utils";
 
-export const PACKAGE_NAME = "@raysonmeng/agentbridge";
-/** Scope must be URL-encoded (`@scope%2Fname`) in the registry path. */
-const REGISTRY_URL = `https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}`;
-/** Abbreviated metadata — smallest payload that still carries `dist-tags`. */
-const ABBREVIATED_ACCEPT = "application/vnd.npm.install-v1+json";
 const DEFAULT_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // once per day
 const FETCH_TIMEOUT_MS = 2500;
 export const DEFAULT_UPDATE_PROMPT_TIMEOUT_MS = 15_000;
@@ -46,21 +43,13 @@ const CHECK_INTERVAL_ENV = "AGENTBRIDGE_UPDATE_CHECK_INTERVAL_MS";
 export interface UpdateCache {
   /** Epoch ms of the last completed network check. */
   lastCheckMs: number;
-  /** Last-known stable `latest` from npm, or null if never/failed. */
+  /** Last-known latest release, or null if never/failed. */
   latest: string | null;
   /** Stable latest version the user declined; the same version will not prompt again. */
   dismissedVersion?: string | null;
 }
 
 export type UpdateNotifierDecision = "continue" | "updated";
-
-export interface UpdateInstallResult {
-  ok: boolean;
-  status?: number | null;
-  error?: Error;
-}
-
-export type UpdateInstaller = (cmd: string, args: string[]) => UpdateInstallResult;
 
 export interface NotifierDeps {
   /** Installed version. Defaults to the build-time package version. */
@@ -78,16 +67,7 @@ export interface NotifierDeps {
   inputIsTTY?: boolean;
   promptTimeoutMs?: number;
   promptUpdate?: (opts: { current: string; latest: string; timeoutMs: number }) => Promise<boolean>;
-  installUpdate?: UpdateInstaller;
-}
-
-/** Installed version, inlined at build time by Bun's bundler (see printVersion). */
-export function getCurrentVersion(): string {
-  try {
-    return (require("../package.json") as { version: string }).version;
-  } catch {
-    return "0.0.0";
-  }
+  installUpdate?: () => boolean | Promise<boolean>;
 }
 
 /** Whether the notice should be fully suppressed for this environment. */
@@ -123,40 +103,17 @@ function writeCache(stateDir: StateDirResolver, cache: UpdateCache): void {
   }
 }
 
-/** Extract + validate the stable `dist-tags.latest` from an npm registry body. */
-export function parseLatestFromRegistry(body: unknown): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  const distTags = (body as Record<string, unknown>)["dist-tags"];
-  if (typeof distTags !== "object" || distTags === null) return null;
-  const latest = (distTags as Record<string, unknown>).latest;
-  if (typeof latest !== "string" || !isStableVersion(latest)) return null;
-  return latest;
-}
-
-async function fetchLatest(fetchImpl: typeof fetch): Promise<string | null> {
-  try {
-    const res = await fetchImpl(REGISTRY_URL, {
-      headers: { Accept: ABBREVIATED_ACCEPT },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    return parseLatestFromRegistry(await res.json());
-  } catch {
-    return null; // offline / timeout / DNS / 4xx / malformed JSON — all silent
-  }
-}
-
 /**
- * Refresh the cache from npm. On a transient failure the previously-known
- * `latest` is preserved (only `lastCheckMs` advances) so we neither lose a good
- * value nor hammer the registry. Swallows all errors.
+ * Refresh the cache. On a transient failure the previously-known `latest` is
+ * preserved (only `lastCheckMs` advances) so we neither lose a good value nor
+ * hammer GitHub. Swallows all errors.
  */
 export async function refreshUpdateCache(deps: NotifierDeps = {}): Promise<void> {
   const stateDir = deps.stateDir ?? new StateDirResolver();
   const now = deps.now ?? Date.now;
   const fetchImpl = deps.fetchImpl ?? fetch;
   try {
-    const latest = await fetchLatest(fetchImpl);
+    const latest = await latestRelease(fetchImpl, FETCH_TIMEOUT_MS);
     const prev = readCache(stateDir);
     writeCache(stateDir, {
       lastCheckMs: now(),
@@ -175,7 +132,7 @@ export function buildUpdateNotice(current: string, latest: string, isTTY: boolea
   const reset = isTTY ? "\x1b[0m" : "";
   return [
     `${yellow}⚠ AgentBridge update available: ${bold}${current}${reset}${yellow} → ${bold}${latest}${reset}`,
-    `  CLI:    npm install -g ${PACKAGE_NAME}@latest`,
+    `  CLI:    ${cliInvocationName()} update`,
     `  Plugin: /plugin marketplace update agentbridge   (then /reload-plugins)`,
     `  (silence with NO_UPDATE_NOTIFIER=1)`,
   ].join("\n");
@@ -196,12 +153,6 @@ function checkIntervalMs(env: NodeJS.ProcessEnv): number {
 
 function updatePromptDisabled(env: NodeJS.ProcessEnv): boolean {
   return env.AGENTBRIDGE_UPDATE_PROMPT === "0";
-}
-
-function defaultInstallUpdate(cmd: string, args: string[]): UpdateInstallResult {
-  const res = spawnSync(cmd, args, { stdio: "inherit" });
-  if (res.error) return { ok: false, status: res.status, error: res.error };
-  return { ok: res.status === 0, status: res.status };
 }
 
 function defaultPromptUpdate(opts: { current: string; latest: string; timeoutMs: number }): Promise<boolean> {
@@ -246,7 +197,7 @@ export async function maybeNotifyUpdate(deps: NotifierDeps = {}): Promise<Update
     const isTTY = deps.isTTY ?? Boolean(process.stderr.isTTY);
     if (isUpdateCheckSuppressed(env, isTTY)) return "continue";
 
-    const current = deps.current ?? getCurrentVersion();
+    const current = deps.current ?? VERSION;
     const stateDir = deps.stateDir ?? new StateDirResolver();
     const now = deps.now ?? Date.now;
     const print = deps.print ?? ((m: string) => process.stderr.write(m + "\n"));
@@ -268,21 +219,16 @@ export async function maybeNotifyUpdate(deps: NotifierDeps = {}): Promise<Update
             accepted = false;
           }
           if (accepted) {
-            const installUpdate = deps.installUpdate ?? defaultInstallUpdate;
-            const cmd = "npm";
-            const args = ["install", "-g", `${PACKAGE_NAME}@latest`];
-            const result = installUpdate(cmd, args);
-            if (result.ok) {
-              print("AgentBridge CLI updated. Run the command again.");
-              print("Plugin: in Claude, run `/plugin marketplace update agentbridge` and then `/reload-plugins`.");
-              return "updated";
+            try {
+              if (await (deps.installUpdate ?? update)()) {
+                print("Run the command again.");
+                return "updated";
+              }
+              // That release is gone, so stop offering it.
+              writeCache(stateDir, { ...cache, latest: current });
+            } catch (error) {
+              print(`⚠ ${(error as Error).message} Continuing with the version you have.`);
             }
-            const detail = result.error?.message
-              ? ` (${result.error.message})`
-              : typeof result.status === "number"
-                ? ` (exit ${result.status})`
-                : "";
-            print(`⚠ AgentBridge update failed${detail}; continuing with the current command.`);
           } else {
             recordDismissal(stateDir, cache, cache.latest);
           }

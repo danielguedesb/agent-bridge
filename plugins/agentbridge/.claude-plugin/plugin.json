@@ -3,10 +3,9 @@
   "version": "0.1.31",
   "description": "Bridge Claude Code and Codex with a shared daemon, push channel delivery, and bidirectional reply tooling.",
   "author": {
-    "name": "AgentBridge Contributors",
-    "email": "raysonmeng@qq.com"
+    "name": "AgentBridge Contributors"
   },
-  "homepage": "https://github.com/raysonmeng/agent-bridge#readme",
-  "repository": "https://github.com/raysonmeng/agent-bridge",
+  "homepage": "https://github.com/danielguedesb/agent-bridge#readme",
+  "repository": "https://github.com/danielguedesb/agent-bridge",
   "license": "MIT"
 }

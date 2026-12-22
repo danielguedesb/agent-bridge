@@ -130,7 +130,7 @@ export class StateDirResolver {
 
   /**
    * Cache for the update-notifier: `{ lastCheckMs, latest }`. Machine/user-global
-   * (not per-project) so the daily npm check runs once per machine, not once per
+   * (not per-project) so the daily release check runs once per machine, not once per
    * project — see src/update-notifier.ts.
    */
   get updateCheckFile(): string {

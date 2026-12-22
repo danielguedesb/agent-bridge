@@ -32,7 +32,7 @@
     <text x="0" y="212" fill="#e7eaf0" font-size="52" font-weight="700">collaborating in</text>
     <text x="0" y="274" fill="#e7eaf0" font-size="52" font-weight="700">one session.</text>
     <text x="0" y="336" fill="#99a2b0" font-size="26">Cross-review · task splits · quota relay</text>
-    <text x="0" y="384" fill="#99a2b0" font-size="22" font-family="ui-monospace, Menlo, monospace">npm install -g @raysonmeng/agentbridge</text>
+    <text x="0" y="384" fill="#99a2b0" font-size="22" font-family="ui-monospace, Menlo, monospace">github.com/danielguedesb/agent-bridge</text>
     <text x="0" y="430" fill="#5b636e" font-size="20">MIT · runs locally · zero runtime deps · 1,700+ tests</text>
   </g>
 </svg>

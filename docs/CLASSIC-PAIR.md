@@ -4,13 +4,12 @@ The classic bridge connects one Claude Code channel to one Codex thread. It supp
 
 ## Quick start
 
-Install [Bun](https://bun.sh) 1.3.11 or newer, Claude Code 2.1.80 or newer and Codex CLI. Sign in to both clients and check that `bun`, `claude` and `codex` run from your shell. Windows support is experimental.
+Install Claude Code 2.1.80 or newer and Codex CLI. Sign in to both and check that `claude` and `codex` run from your shell. Windows support is experimental and needs the [development setup](#install-for-local-development).
 
-For this fork, follow the [local development steps](#install-for-local-development). The original project also publishes its classic CLI on npm. Save active work first. A global install can stop existing AgentBridge sessions. Set `AGENTBRIDGE_POSTINSTALL_STOP=0` to skip that step.
+Install AgentBridge. It runs on [Bun](https://bun.sh) 1.3.11 or newer, which this command adds if it is missing. Follow its last lines, which can ask you to open a new terminal. Later, `abg update` installs the latest release.
 
 ```bash
-npm install -g @raysonmeng/agentbridge
-abg --version
+curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh
 ```
 
 Run `abg init` once in your project directory. It checks dependencies, registers the Claude plugin and prepares the project files. Open two terminals in that same directory.
@@ -26,15 +25,15 @@ Give either client a task and ask it to agree on file ownership with its peer be
 
 ### Manual plugin install
 
-If the npm installation and `abg init` cannot register the original project's plugin, enter these commands in Claude Code.
+If `abg init` can't install the plugin, enter these commands in Claude Code.
 
 ```text
-/plugin marketplace add raysonmeng/agent-bridge
+/plugin marketplace add danielguedesb/agent-bridge
 /plugin install agentbridge@agentbridge
 /reload-plugins
 ```
 
-To update the marketplace later, run `/plugin marketplace update agentbridge` and then `/reload-plugins`.
+After `abg update`, run `/plugin marketplace update agentbridge` and then `/reload-plugins`. To remove the plugin, run `claude plugin uninstall agentbridge@agentbridge` and `claude plugin marketplace remove agentbridge` in your shell. `abg init` also creates `.agentbridge/` in a project.
 
 ### Install for local development
 
@@ -101,7 +100,7 @@ The registry stores each pair under `pairs/<id>/`. Look there for `daemon.json`,
 | `AGENTBRIDGE_TURN_WATCHDOG_MS` | Mark a silent Codex turn stalled after 300000 ms by default. The turn stays busy until completion or reconnect |
 | `AGENTBRIDGE_DAEMON_ENTRY` | Override the daemon entry point. Source uses `daemon.ts` and bundles use `daemon.js` |
 
-The CLI caches npm version checks. Set `AGENTBRIDGE_UPDATE_CHECK_INTERVAL_MS` to change the default daily interval of 86400000 ms. Set `AGENTBRIDGE_UPDATE_PROMPT=0` to keep notices without interactive prompts. Set `NO_UPDATE_NOTIFIER=1` or `AGENTBRIDGE_NO_UPDATE_NOTIFIER=1` to disable notices.
+`abg claude`, `abg codex` and `abg resume` look for a new release once a day and offer to install it. Set `AGENTBRIDGE_UPDATE_CHECK_INTERVAL_MS` to change the default daily interval of 86400000 ms. Set `AGENTBRIDGE_UPDATE_PROMPT=0` to keep notices without interactive prompts. Set `NO_UPDATE_NOTIFIER=1` or `AGENTBRIDGE_NO_UPDATE_NOTIFIER=1` to disable notices.
 
 ## Budget coordination and automatic resume
 

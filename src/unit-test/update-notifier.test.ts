@@ -4,11 +4,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { StateDirResolver } from "../state-dir";
 import {
-  PACKAGE_NAME,
   buildUpdateNotice,
   isUpdateCheckSuppressed,
   maybeNotifyUpdate,
-  parseLatestFromRegistry,
   refreshUpdateCache,
   type UpdateCache,
 } from "../update-notifier";
@@ -30,38 +28,24 @@ function writeCacheFile(sd: StateDirResolver, cache: UpdateCache): void {
 function readCacheFile(sd: StateDirResolver): UpdateCache {
   return JSON.parse(readFileSync(sd.updateCheckFile, "utf-8"));
 }
-/** A fetch that returns a 200 npm body and records call count. */
-function recordingFetch(body: unknown, status = 200): { fn: typeof fetch; calls: () => number } {
+/** A fetch that ends up at the page of this release, and records the call count. */
+function recordingFetch(version: string): { fn: typeof fetch; calls: () => number } {
   let n = 0;
   const fn = (async () => {
     n++;
-    return new Response(JSON.stringify(body), { status });
+    return { url: `https://github.com/owner/name/releases/tag/v${version}`, ok: true };
   }) as unknown as typeof fetch;
   return { fn, calls: () => n };
 }
 const tick = () => new Promise((r) => setTimeout(r, 10));
 const CLEAN_ENV = {} as NodeJS.ProcessEnv; // not suppressed by env
 
-describe("parseLatestFromRegistry", () => {
-  test("extracts a stable dist-tags.latest", () => {
-    expect(parseLatestFromRegistry({ "dist-tags": { latest: "0.2.0" } })).toBe("0.2.0");
-  });
-  test("rejects prerelease / missing / wrong-shape / non-string", () => {
-    expect(parseLatestFromRegistry({ "dist-tags": { latest: "0.2.0-beta.1" } })).toBeNull();
-    expect(parseLatestFromRegistry({ "dist-tags": {} })).toBeNull();
-    expect(parseLatestFromRegistry({ "dist-tags": { latest: 5 } })).toBeNull();
-    expect(parseLatestFromRegistry({})).toBeNull();
-    expect(parseLatestFromRegistry(null)).toBeNull();
-    expect(parseLatestFromRegistry("nope")).toBeNull();
-  });
-});
-
 describe("buildUpdateNotice", () => {
   test("shows current → latest and both upgrade commands", () => {
     const msg = buildUpdateNotice("0.1.6", "0.2.0", false);
     expect(msg).toContain("0.1.6");
     expect(msg).toContain("0.2.0");
-    expect(msg).toContain(`npm install -g ${PACKAGE_NAME}@latest`);
+    expect(msg).toContain("CLI:    abg update");
     expect(msg).toContain("/plugin marketplace update agentbridge");
   });
   test("omits ANSI color when not a TTY, includes it on a TTY", () => {
@@ -138,11 +122,11 @@ describe("maybeNotifyUpdate — printing", () => {
 });
 
 describe("maybeNotifyUpdate — interactive prompt", () => {
-  test("confirmed update runs npm install globally and asks caller to exit", async () => {
+  test("confirmed update installs the release and asks caller to exit", async () => {
     const sd = freshStateDir();
     writeCacheFile(sd, { lastCheckMs: 1, latest: "0.2.0" });
     const out: string[] = [];
-    const installs: string[][] = [];
+    let installs = 0;
 
     const decision = await maybeNotifyUpdate({
       current: "0.1.6",
@@ -152,16 +136,15 @@ describe("maybeNotifyUpdate — interactive prompt", () => {
       env: CLEAN_ENV,
       print: (m) => out.push(m),
       promptUpdate: async () => true,
-      installUpdate: (cmd, args) => {
-        installs.push([cmd, ...args]);
-        return { ok: true };
+      installUpdate: () => {
+        installs++;
+        return true;
       },
     });
 
     expect(decision).toBe("updated");
-    expect(installs).toEqual([["npm", "install", "-g", `${PACKAGE_NAME}@latest`]]);
-    expect(out.join("\n")).toContain("Run the command again.");
-    expect(out.join("\n")).toContain("/plugin marketplace update agentbridge");
+    expect(installs).toBe(1);
+    expect(out.at(-1)).toBe("Run the command again.");
   });
 
   test("declined update records dismissedVersion and the same version only prints a short notice", async () => {
@@ -239,12 +222,34 @@ describe("maybeNotifyUpdate — interactive prompt", () => {
       env: CLEAN_ENV,
       print: (m) => out.push(m),
       promptUpdate: async () => true,
-      installUpdate: () => ({ ok: false, status: 1 }),
+      installUpdate: async () => {
+        throw new Error("No connection.");
+      },
     });
 
     expect(decision).toBe("continue");
-    expect(out.join("\n")).toContain("update failed");
+    expect(out.at(-1)).toBe("⚠ No connection. Continuing with the version you have.");
     expect(readCacheFile(sd).dismissedVersion).toBeUndefined();
+  });
+
+  test("a release that is gone when the operator accepts it is not offered again", async () => {
+    const sd = freshStateDir();
+    writeCacheFile(sd, { lastCheckMs: 1, latest: "0.2.0" });
+    let asked = 0;
+    const start = () => maybeNotifyUpdate({
+      current: "0.1.6",
+      stateDir: sd,
+      isTTY: true,
+      inputIsTTY: true,
+      env: CLEAN_ENV,
+      print: () => {},
+      promptUpdate: async () => ++asked > 0,
+      installUpdate: async () => false,
+    });
+
+    expect(await start()).toBe("continue");
+    expect(await start()).toBe("continue");
+    expect(asked).toBe(1);
   });
 });
 
@@ -252,7 +257,7 @@ describe("maybeNotifyUpdate — refresh gating", () => {
   test("refresh:true with a stale cache fires the network check", () => {
     const sd = freshStateDir();
     writeCacheFile(sd, { lastCheckMs: 0, latest: "0.1.6" }); // very stale
-    const f = recordingFetch({ "dist-tags": { latest: "0.2.0" } });
+    const f = recordingFetch("0.2.0");
     maybeNotifyUpdate({ current: "0.1.6", stateDir: sd, isTTY: true, env: CLEAN_ENV, print: () => {}, now: () => 10 * 24 * 60 * 60 * 1000, refresh: true, fetchImpl: f.fn });
     expect(f.calls()).toBe(1);
   });
@@ -261,7 +266,7 @@ describe("maybeNotifyUpdate — refresh gating", () => {
     const sd = freshStateDir();
     const now = 1_000_000_000;
     writeCacheFile(sd, { lastCheckMs: now - 1000, latest: "0.1.6" }); // checked 1s ago
-    const f = recordingFetch({ "dist-tags": { latest: "0.2.0" } });
+    const f = recordingFetch("0.2.0");
     maybeNotifyUpdate({ current: "0.1.6", stateDir: sd, isTTY: true, env: CLEAN_ENV, print: () => {}, now: () => now, refresh: true, fetchImpl: f.fn });
     expect(f.calls()).toBe(0);
   });
@@ -269,7 +274,7 @@ describe("maybeNotifyUpdate — refresh gating", () => {
   test("refresh:false never hits the network (one-shot commands)", () => {
     const sd = freshStateDir();
     writeCacheFile(sd, { lastCheckMs: 0, latest: "0.1.6" });
-    const f = recordingFetch({ "dist-tags": { latest: "0.2.0" } });
+    const f = recordingFetch("0.2.0");
     maybeNotifyUpdate({ current: "0.1.6", stateDir: sd, isTTY: true, env: CLEAN_ENV, print: () => {}, now: () => 10 ** 12, refresh: false, fetchImpl: f.fn });
     expect(f.calls()).toBe(0);
   });
@@ -281,13 +286,13 @@ describe("maybeNotifyUpdate — refresh gating", () => {
 
     const sdStale = freshStateDir();
     writeCacheFile(sdStale, { lastCheckMs: now - 2000, latest: "0.1.6" });
-    const fStale = recordingFetch({ "dist-tags": { latest: "0.2.0" } });
+    const fStale = recordingFetch("0.2.0");
     maybeNotifyUpdate({ current: "0.1.6", stateDir: sdStale, isTTY: true, env, print: () => {}, now: () => now, refresh: true, fetchImpl: fStale.fn });
     expect(fStale.calls()).toBe(1); // 2s > 1s interval → fetch
 
     const sdFresh = freshStateDir();
     writeCacheFile(sdFresh, { lastCheckMs: now - 500, latest: "0.1.6" });
-    const fFresh = recordingFetch({ "dist-tags": { latest: "0.2.0" } });
+    const fFresh = recordingFetch("0.2.0");
     maybeNotifyUpdate({ current: "0.1.6", stateDir: sdFresh, isTTY: true, env, print: () => {}, now: () => now, refresh: true, fetchImpl: fFresh.fn });
     expect(fFresh.calls()).toBe(0); // 500ms < 1s interval → skip
   });
@@ -296,7 +301,7 @@ describe("maybeNotifyUpdate — refresh gating", () => {
 describe("refreshUpdateCache", () => {
   test("writes the fetched stable latest + a fresh timestamp", async () => {
     const sd = freshStateDir();
-    const f = recordingFetch({ "dist-tags": { latest: "0.3.0" } });
+    const f = recordingFetch("0.3.0");
     await refreshUpdateCache({ stateDir: sd, now: () => 12345, fetchImpl: f.fn });
     const cache = readCacheFile(sd);
     expect(cache.latest).toBe("0.3.0");
@@ -313,9 +318,9 @@ describe("refreshUpdateCache", () => {
     expect(cache.lastCheckMs).toBe(99999); // but throttle advanced
   });
 
-  test("never throws and records the check even with no prior cache on failure", async () => {
+  test("never throws and records the check even with no prior cache and no release", async () => {
     const sd = freshStateDir();
-    const failing = (async () => new Response("nope", { status: 500 })) as unknown as typeof fetch;
+    const failing = (async () => ({ url: "https://github.com/owner/name/releases", ok: true })) as unknown as typeof fetch;
     await refreshUpdateCache({ stateDir: sd, now: () => 7, fetchImpl: failing });
     const cache = readCacheFile(sd);
     expect(cache.latest).toBeNull();
@@ -324,7 +329,7 @@ describe("refreshUpdateCache", () => {
 
   test("end-to-end: a stale refresh writes a cache a later run would notify from", async () => {
     const sd = freshStateDir();
-    const f = recordingFetch({ "dist-tags": { latest: "0.2.0" } });
+    const f = recordingFetch("0.2.0");
     maybeNotifyUpdate({ current: "0.1.6", stateDir: sd, isTTY: true, env: CLEAN_ENV, print: () => {}, now: () => 10 ** 12, refresh: true, fetchImpl: f.fn });
     await tick();
     const out: string[] = [];

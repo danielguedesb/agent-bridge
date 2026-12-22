@@ -1,255 +1,132 @@
 #!/bin/bash
+# Publish one tested bundle from the current master. Compatible with macOS Bash.
 set -euo pipefail
 
-# AgentBridge Release Script
-# Usage: ./scripts/release.sh <patch|minor|major> [--dry-run]
-#
-# Steps:
-#   1. Validate environment (clean tree, on master, tools available)
-#   2. Bump version in package.json, plugin.json, marketplace.json
-#   3. Run typecheck + tests
-#   4. Commit on release branch, push, create PR, merge
-#   5. Create GitHub Release (triggers npm publish via Actions)
+fail() { echo "release: $*" >&2; exit 1; }
+usage() { fail "Usage: scripts/release.sh patch|minor|major [--notes FILE] [--dry-run] [--yes]"; }
 
-REPO="raysonmeng/agent-bridge"
-DRY_RUN=false
-
-# ── Parse args ────────────────────────────────────────────
-
-BUMP_TYPE="${1:-}"
-if [[ "$BUMP_TYPE" == "" ]]; then
-  echo "Usage: ./scripts/release.sh <patch|minor|major> [--dry-run]"
-  echo ""
-  echo "Examples:"
-  echo "  ./scripts/release.sh patch      # 0.1.1 → 0.1.2"
-  echo "  ./scripts/release.sh minor      # 0.1.1 → 0.2.0"
-  echo "  ./scripts/release.sh major      # 0.1.1 → 1.0.0"
-  echo "  ./scripts/release.sh patch --dry-run"
-  exit 1
-fi
-
-if [[ "${2:-}" == "--dry-run" ]]; then
-  DRY_RUN=true
-  echo "[DRY RUN MODE]"
-fi
-
-# ── Helpers ───────────────────────────────────────────────
-
-# Cross-platform JSON version update (uses node, no sed -i portability issues)
-bump_version_in_file() {
-  local file="$1"
-  local old="$2"
-  local new="$3"
-  FILE="$file" OLD_VER="$old" NEW_VER="$new" node -e '
-    const fs = require("fs");
-    const { FILE, OLD_VER, NEW_VER } = process.env;
-    const content = fs.readFileSync(FILE, "utf8");
-    const updated = content.replace(`"version": "${OLD_VER}"`, `"version": "${NEW_VER}"`);
-    if (content === updated) { console.error("WARNING: version not found in " + FILE); process.exit(1); }
-    fs.writeFileSync(FILE, updated);
-  '
-}
-
-PR_URL=""  # global for cleanup access
-
-cleanup() {
-  local exit_code=$?
-  if [[ $exit_code -ne 0 ]]; then
-    echo ""
-    echo "ERROR: Release failed. Cleaning up..."
-    local current_branch
-    current_branch=$(git branch --show-current)
-    if [[ "$current_branch" == chore/release-* ]]; then
-      # Discard uncommitted version bumps before switching branch
-      git checkout -- . 2>/dev/null || true
-      git checkout master 2>/dev/null || true
-      git branch -D "$current_branch" 2>/dev/null || true
-      echo "Cleaned up local branch: $current_branch"
-      echo "If a remote branch was pushed, delete it with:"
-      echo "  git push origin --delete \"$current_branch\""
-    fi
-    if [[ -n "$PR_URL" ]]; then
-      echo "An open PR may need manual cleanup: $PR_URL"
-    fi
-  fi
-}
-trap cleanup EXIT
-
-# ── Step 0: Validate environment ─────────────────────────
-
-echo "=== Validating environment ==="
-
-for cmd in gh node bun git; do
-  if ! command -v "$cmd" &>/dev/null; then
-    echo "Error: $cmd not found in PATH"
-    exit 1
-  fi
+level=${1:-}
+case "$level" in patch|minor|major) shift ;; *) usage ;; esac
+dry=false
+yes=false
+notes=
+while (( $# )); do
+  case "$1" in
+    --dry-run) dry=true ;;
+    --yes) yes=true ;;
+    --notes)
+      [[ $# -ge 2 && -f "$2" && -r "$2" ]] || fail "Pass a readable file to --notes."
+      notes=$2
+      shift ;;
+    *) usage ;;
+  esac
+  shift
 done
+[[ -z "$notes" || "$notes" == /* ]] || notes="$PWD/$notes"
+cd "$(dirname "$0")/.."
+root=$PWD
 
-BRANCH=$(git branch --show-current)
-if [[ "$BRANCH" != "master" ]]; then
-  echo "Error: must be on master branch (current: $BRANCH)"
-  exit 1
-fi
-
-if ! git diff --quiet || ! git diff --cached --quiet || [[ -n "$(git status --porcelain)" ]]; then
-  echo "Error: working tree is not clean. Commit or stash changes first."
-  exit 1
-fi
-
-git pull origin master
-
-# ── Calculate version ─────────────────────────────────────
-
-CURRENT_VERSION=$(node -p "require('./package.json').version")
-echo "Current version: $CURRENT_VERSION"
-
-IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
-case "$BUMP_TYPE" in
-  patch) PATCH=$((PATCH + 1)) ;;
-  minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
-  major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
-  *) echo "Error: bump type must be patch, minor, or major"; exit 1 ;;
-esac
-NEW_VERSION="$MAJOR.$MINOR.$PATCH"
-echo "New version: $NEW_VERSION"
-
-if $DRY_RUN; then
-  echo ""
-  echo "[DRY RUN] Would bump $CURRENT_VERSION → $NEW_VERSION"
-  echo "[DRY RUN] Would update: package.json, plugin.json, marketplace.json"
-  echo "[DRY RUN] Would create GitHub Release v$NEW_VERSION"
-  exit 0
-fi
-
-# Confirm
-echo ""
-read -rp "Release v$NEW_VERSION? [y/N] " CONFIRM
-if [[ "$CONFIRM" != "y" && "$CONFIRM" != "Y" ]]; then
-  echo "Aborted."
-  exit 0
-fi
-
-# ── Step 1: Create release branch FIRST, then bump ───────
-
-echo ""
-echo "=== Step 1: Create release branch + bump version ==="
-
-BRANCH_NAME="chore/release-v$NEW_VERSION"
-if git show-ref --verify --quiet "refs/heads/$BRANCH_NAME" 2>/dev/null; then
-  echo "Error: branch $BRANCH_NAME already exists locally"
-  exit 1
-fi
-if git ls-remote --heads origin "$BRANCH_NAME" 2>/dev/null | grep -q .; then
-  echo "Error: remote branch $BRANCH_NAME already exists on origin"
-  exit 1
-fi
-
-git checkout -b "$BRANCH_NAME"
-
-bump_version_in_file "package.json" "$CURRENT_VERSION" "$NEW_VERSION"
-bump_version_in_file "plugins/agentbridge/.claude-plugin/plugin.json" "$CURRENT_VERSION" "$NEW_VERSION"
-bump_version_in_file ".claude-plugin/marketplace.json" "$CURRENT_VERSION" "$NEW_VERSION"
-
-# The plugin bundles embed the package version (BUILD_INFO.version). A bump
-# that does not rebuild them ships bundles whose version stamp contradicts the
-# manifests — broken until the next unrelated bundle rebuild. Rebuild with the
-# commit stamp the tracked bundles already carry (same override strategy as
-# verify-plugin-sync) so the only byte change is the version itself.
-BUNDLE_COMMIT="$(node scripts/bundle-commit.cjs)"
-AGENTBRIDGE_BUILD_COMMIT_OVERRIDE="$BUNDLE_COMMIT" bun run build:plugin
-
-echo "Updated package.json, plugin.json, marketplace.json + plugin bundles → $NEW_VERSION"
-
-# ── Step 2: Verify ────────────────────────────────────────
-
-echo ""
-echo "=== Step 2: Verify ==="
-
-echo "Running typecheck..."
-bun run typecheck
-
-echo "Running tests..."
-bun test src/
-
-echo "All checks passed."
-
-# ── Step 3: Commit, push, PR, merge ──────────────────────
-
-echo ""
-echo "=== Step 3: Commit + PR + merge ==="
-
-git add package.json plugins/agentbridge/.claude-plugin/plugin.json .claude-plugin/marketplace.json \
-  plugins/agentbridge/server/bridge-server.js plugins/agentbridge/server/daemon.js
-git commit -m "chore: bump version to $NEW_VERSION"
-git push -u origin "$BRANCH_NAME"
-
-echo "Creating PR..."
-PR_URL=$(gh pr create --repo "$REPO" --base master --head "$BRANCH_NAME" \
-  --title "chore: bump version to $NEW_VERSION" \
-  --body "Automated version bump for v$NEW_VERSION release.")
-echo "PR: $PR_URL"
-
-echo "Merging PR..."
-PR_NUM=$(echo "$PR_URL" | grep -o '[0-9]*$')
-gh pr merge "$PR_NUM" --repo "$REPO" --squash --admin --delete-branch
-
-git checkout master
-git pull origin master
-
-RELEASE_SHA=$(git rev-parse HEAD)
-echo "Merged. Release SHA: $RELEASE_SHA"
-
-# ── Step 4: Create GitHub Release ─────────────────────────
-
-echo ""
-echo "=== Step 4: Create GitHub Release ==="
-
-LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
-if [[ -n "$LAST_TAG" ]]; then
-  CHANGELOG=$(git log "$LAST_TAG"..HEAD --oneline --no-merges | grep -v "chore: bump" || true)
-  COMPARE_BASE="$LAST_TAG"
-else
-  CHANGELOG=$(git log --oneline --no-merges | grep -v "chore: bump" || true)
-  COMPARE_BASE=$(git rev-list --max-parents=0 HEAD | head -1)
-fi
-
-FEATS=$(echo "$CHANGELOG" | grep -iE "^[a-f0-9]+ feat" || true)
-FIXES=$(echo "$CHANGELOG" | grep -iE "^[a-f0-9]+ fix" || true)
-OTHERS=$(echo "$CHANGELOG" | grep -ivE "^[a-f0-9]+ (feat|fix|chore)" || true)
-
-append_section() {
-  local heading="$1"
-  local content="$2"
-  if [[ -n "$content" ]]; then
-    NOTES+=$'\n'"### $heading"$'\n'
-    while IFS= read -r line; do
-      [[ -z "$line" ]] && continue
-      NOTES+="- ${line#* }"$'\n'
-    done <<< "$content"
-  fi
+check_master() {
+  [[ $(git branch --show-current) == master ]] || fail "Run on master."
+  local changes
+  changes=$(git status --porcelain --untracked-files=normal)
+  [[ -z "$changes" ]] || fail "Start with a clean checkout. See git status."
 }
 
-NOTES="## What's Changed"$'\n'
-append_section "Bug Fixes" "$FIXES"
-append_section "Features" "$FEATS"
-append_section "Other" "$OTHERS"
+check_master
+base=$(git rev-parse HEAD)
+pin=$(bun -p 'require("./package.json").packageManager')
+[[ "bun@$(bun --version)" == "$pin" ]] || fail "Use $pin to build the release."
+repo=$(bun -p 'new URL(require("./package.json").repository.url).pathname.slice(1).replace(/\.git$/, "")')
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "Check repository.url in package.json."
+remote=$(git remote get-url --push origin)
+case "${remote%.git}" in
+  */github.com/"$repo"|git@github.com:"$repo"|ssh://git@github.com/"$repo") ;;
+  *github.com[/:]*) fail "The push URL for origin must point to $repo." ;;
+esac
+git fetch --tags origin refs/heads/master:refs/remotes/origin/master
+[[ "$base" == "$(git rev-parse origin/master)" ]] || fail "Reconcile master with origin/master first."
+if ! $dry; then
+  gh auth status --hostname github.com >/dev/null 2>&1 || fail "Sign in with gh auth login first."
+fi
 
-NOTES+=$'\n'"### Installation"$'\n'
-NOTES+='```bash'$'\n'
-NOTES+="npm install -g @raysonmeng/agentbridge"$'\n'
-NOTES+='```'$'\n'
-NOTES+=$'\n'"**Full Changelog** https://github.com/$REPO/compare/$COMPARE_BASE...v$NEW_VERSION"
+# A separate build keeps even ignored dist files and concurrent edits intact.
+out=$(mktemp -d "${TMPDIR:-/tmp}/agentbridge-release.XXXXXXXX")
+asset="$out/agentbridge.tgz"
+files=(package.json .claude-plugin/marketplace.json plugins/agentbridge/.claude-plugin/plugin.json
+       plugins/agentbridge/server/bridge-server.js plugins/agentbridge/server/daemon.js)
+next="No release commit was made. Fix the error and rerun the script."
+finish() {
+  local status=$?
+  cd "$root"
+  rm -rf -- "$out/build"
+  if (( status )); then echo "$next" >&2; fi
+}
+trap finish EXIT
+git clone --quiet --local "$root" "$out/build"
+cd "$out/build"
+[[ $(git rev-parse HEAD) == "$base" ]] || fail "HEAD changed while preparing the build."
+# Not a link to the checkout's own. The bundles would name that folder.
+bun install --frozen-lockfile --ignore-scripts
+tag=v$(bun scripts/bump-version.mjs "$level")
+if git show-ref --verify --quiet "refs/tags/$tag"; then fail "$tag already exists. Inspect the previous release."; fi
+stamp=$(bun scripts/bundle-commit.cjs)
+AGENTBRIDGE_BUILD_COMMIT_OVERRIDE="$stamp" bun run build:plugin
+bun run build:cli
+bun run check
+bun run smoke:built --skip-build
+bun scripts/pack-release.mjs "$asset"
+bun scripts/smoke-release.mjs "$asset"
+git diff --binary -- "${files[@]}" > "$out/release.patch"
+cd "$root"
 
-RELEASE_URL=$(gh release create "v$NEW_VERSION" \
-  --repo "$REPO" \
-  --title "v$NEW_VERSION" \
-  --notes "$NOTES" \
-  --target "$RELEASE_SHA")
+if [[ -n "$notes" ]]; then
+  cat "$notes" > "$out/notes.md"
+else
+  last=$(git describe --tags --abbrev=0 "$base" 2>/dev/null || true)
+  git log --no-merges --format='- %s' "${last:+$last..}$base" |
+    awk '/^- (feat|fix)(\([^)]*\))?!?:/' > "$out/notes.md"
+fi
+cat >> "$out/notes.md" <<EOF
 
-echo "Release created: $RELEASE_URL"
-echo "npm publish will be triggered automatically by GitHub Actions."
-echo ""
-echo "=============================="
-echo "  Release complete: v$NEW_VERSION"
-echo "=============================="
+
+### Install
+
+    curl -fsSL https://raw.githubusercontent.com/$repo/master/install.sh | sh
+
+### Update
+
+    abg update
+EOF
+echo "Tested $repo $tag. Package: $asset"
+echo "Release notes: $out/notes.md"
+if $dry; then echo "Dry run complete. No commit, tag or release created."; exit 0; fi
+if ! $yes; then
+  printf 'Push master and %s and publish to %s? [y/N] ' "$tag" "$repo"
+  read -r answer || answer=
+  [[ "$answer" == y || "$answer" == Y ]] || { echo "Cancelled."; exit 0; }
+fi
+
+check_master
+[[ $(git rev-parse HEAD) == "$base" ]] || fail "HEAD changed during the build."
+create=(gh release create "$tag" "$asset" --repo "$repo" --verify-tag --latest --title "$tag" --notes-file "$out/notes.md")
+printf -v retry '%q ' "${create[@]}"
+push="git push --atomic origin master $tag"
+next="Check git status. No push attempted. Resolve the error and retry the release."
+git apply --index "$out/release.patch"
+next="Release changes staged. Inspect git status and finish the commit, then tag $tag, run $push and $retry"
+git commit -m "chore(release): $tag" -- "${files[@]}"
+next="Release committed locally. Inspect $tag before retrying git tag $tag, then run $push and $retry"
+git tag "$tag"
+next="Check origin for master and $tag. If unchanged, retry $push then $retry"
+git push --atomic origin master "$tag"
+next="Master and $tag pushed. Check gh release view $tag --repo $repo for a partial release. If absent, run $retry"
+"${create[@]}"
+
+next="$tag is live. Check the latest download and retry install.sh in an empty HOME. Expect agentbridge $tag. Do not rerun the version bump."
+mkdir "$out/home"
+clean=(env -i HOME="$out/home" PATH="$PATH")
+"${clean[@]}" sh install.sh
+actual=$("${clean[@]}" "$out/home/.bun/bin/abg" --version)
+[[ "$actual" == "agentbridge $tag" ]] || fail "Fresh install reported '$actual'."
+echo "Verified $actual from the latest GitHub release."

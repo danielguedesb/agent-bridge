@@ -9,6 +9,7 @@
  *   agentbridge claude      — Start Claude Code with push channel flags
  *   agentbridge codex       — Start Codex TUI connected to daemon
  *   agentbridge kill        — Force kill all AgentBridge processes
+ *   agentbridge update      — Install the latest release of AgentBridge
  */
 
 import { cliInvocationName } from "./cli-invocation";
@@ -122,6 +123,11 @@ async function main(command: string | undefined, restArgs: string[]) {
       } else {
         await runUnit(restArgs);
       }
+      break;
+    }
+    case "update": {
+      const { runUpdate } = await import("./cli/update");
+      await runUpdate(restArgs);
       break;
     }
     case "init":
@@ -277,6 +283,7 @@ Commands:
                      --codex). -n N: last N lines (default 100). -f: follow/stream.
   kill [all | --all | --pair <name|id>]
                      Stop this directory's pairs (default), every pair (all/--all), or one (--pair)
+  update             Install the latest release of AgentBridge
 
 Options:
   --pair <name>      Select a local team or a named pair. The name is scoped to
@@ -330,6 +337,7 @@ Examples:
   ${cli} --pair work kill         # Stop only this directory's "work" pair
   ${cli} kill                     # Stop this directory's pairs (+ any legacy-root daemon)
   ${cli} kill all                 # Stop every pair in every directory (+ legacy-root)
+  ${cli} update                   # Update AgentBridge itself
 `.trim());
 }
 

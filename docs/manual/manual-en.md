@@ -6,15 +6,13 @@ For a short printable reference, open the [HTML guide](manual.html).
 
 ## Install
 
-Install [Bun](https://bun.sh) 1.3.11 or newer and sign in to the clients you intend to run. For local rooms, follow the [quick start](../../README.md#quick-start). To use this checkout's classic plugin, follow the [development setup](../CLASSIC-PAIR.md#install-for-local-development).
-
-The original project also publishes a classic CLI. Check its [client requirements and installation notes](../CLASSIC-PAIR.md#quick-start) first.
+Sign in to the clients you intend to run, then install AgentBridge. The same command adds [Bun](https://bun.sh) if it is missing.
 
 ```bash
-npm install -g @raysonmeng/agentbridge
-abg --version
-abg --help
+curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh
 ```
+
+Follow its last lines, which can ask you to open a new terminal. `abg --help` lists the commands. For local rooms, follow the [quick start](../../README.md#quick-start). For the classic pair, check its [client requirements](../CLASSIC-PAIR.md#quick-start). `abg update` installs the latest release. The README explains how to [uninstall](../../README.md#uninstall).
 
 ## Start a team in one terminal
 

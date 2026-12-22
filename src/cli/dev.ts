@@ -20,7 +20,7 @@ export async function runDev(args: string[] = []) {
   // globally installed package, findPackageRoot() resolves to the published
   // package directory, which does not ship the build scripts — fail with
   // guidance instead of a raw MODULE_NOT_FOUND from the build step. The same
-  // repo-vs-npm-global signal is reused by init's plugin-install fallback.
+  // checkout-vs-release signal is reused by init's plugin-install fallback.
   if (!isInsideRepoCheckout(projectRoot)) {
     console.error("  ERROR: 'agentbridge dev' must run inside an AgentBridge repository checkout —");
     console.error("  the published package does not ship the build scripts.");

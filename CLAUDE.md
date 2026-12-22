@@ -24,6 +24,7 @@ Runtime is **Bun** — do not change the local Bun version.
 | Validate plugin manifest | `bun run validate:plugin` (requires `claude` CLI) |
 | Local dev link | `bun link` then `agentbridge dev` (registers local marketplace + installs plugin; repo checkout only) |
 | Update global CLI + plugin | `bun run install:global` (one command: rebuild, replace global install, sync plugin; `--skip-plugin` to opt out) |
+| Publish a release | `scripts/release.sh minor` (GitHub release that `install.sh` and `abg update` install; `--dry-run` publishes nothing) |
 | Start a local team | `agentbridge start claude claude codex agy` |
 | Start a legacy pair | `agentbridge claude` (one terminal) + `agentbridge codex` (another) |
 | Show quota snapshot | `agentbridge budget [--json]` (both agents' 5h/weekly usage, drift, pause state) |

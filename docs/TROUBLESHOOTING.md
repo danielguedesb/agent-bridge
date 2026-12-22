@@ -11,11 +11,13 @@ bun --version
 abg --version
 ```
 
-If Bun is missing, install it and restart your terminal. Use `bun upgrade` for an older installation. If only `abg` is missing, check your shell's `PATH` or repeat the [install steps](../README.md#quick-install).
+Run the [install command](../README.md#install) again. It installs Bun if that is missing, and says what to change if Bun is too old, if your shell doesn't find `abg` or if it finds another one first.
 
-## Plugin didn't register during `npm install`
+To go back to an older release, name it: `curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh -s 0.2.0`.
 
-The classic pair needs a Claude plugin. npm can finish installing the CLI even if plugin registration fails. Check that Bun and Claude Code are on `PATH`, then run `abg init` in your project to retry. If necessary, follow the [manual plugin install](CLASSIC-PAIR.md#manual-plugin-install) inside Claude Code.
+## Claude Code doesn't load the AgentBridge plugin
+
+The classic pair needs a Claude plugin, which `abg init` installs. Rooms don't use it. Check that Bun and Claude Code are on `PATH`, then run `abg init` in your project to retry. If necessary, follow the [manual plugin install](CLASSIC-PAIR.md#manual-plugin-install) inside Claude Code.
 
 ## Disabled bridge states
 

@@ -2,14 +2,14 @@
 /**
  * In-session plugin-update reminder.
  *
- * The CLI notifier (src/update-notifier.ts) writes the latest npm version to the
+ * The CLI notifier (src/update-notifier.ts) writes the latest release to the
  * update-check cache. This script — invoked by the SessionStart hook
  * (scripts/health-check.sh) — compares that `latest` against the INSTALLED
  * plugin version (plugin.json, passed as argv[2]) and prints a one-line reminder
  * to stdout if the plugin is behind. Prints NOTHING otherwise.
  *
  * Why a separate plugin-side reminder: the CLI prints its notice to the terminal
- * before Claude Code's TUI takes over, so a user who updates npm but not the
+ * before Claude Code's TUI takes over, so a user who updates the CLI but not the
  * plugin would otherwise never see the mismatch from inside the session.
  *
  * Self-contained on purpose: the shipped plugin does not include src/, so the
@@ -64,7 +64,7 @@ try {
     process.stdout.write(
       `AgentBridge plugin update available: ${current} -> ${latest}. ` +
         `Update the plugin with /plugin marketplace update agentbridge then /reload-plugins ` +
-        `(and the CLI with npm install -g @raysonmeng/agentbridge@latest) so the CLI and plugin versions match.`,
+        `(and the CLI with abg update) so the CLI and plugin versions match.`,
     );
   }
 } catch {

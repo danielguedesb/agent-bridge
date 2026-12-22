@@ -2,12 +2,8 @@
 /**
  * Install AgentBridge globally in a way that is convenient for local testing.
  *
- * Modes:
- *   local  preflight active sessions, build + verify this checkout, pack it,
- *          install the tarball (`--force`), THEN stop running daemons and sync
- *          the Claude Code plugin
- *   npm    preflight active sessions, verify npm latest exists, install latest
- *          (`--force`), THEN stop daemons
+ * Build and verify this checkout, install its tarball, then stop managed
+ * sessions and sync the Claude Code plugin.
  *
  * Ordering invariant (downtime + failure safety):
  *   - active Claude frontends / Codex TUIs are detected before build/npm work
@@ -16,8 +12,8 @@
  *   - `npm install -g --force` is a full replace, so no separate `npm uninstall`
  *     is needed — dropping it removes the window where no binary is on PATH.
  *   - stop-running fires AFTER the install succeeds, so the old daemon keeps
- *     serving until the new bytes are on disk and a FAILED install (red build,
- *     unreachable registry, missing version) never kills the running daemon.
+ *     serving until the new bytes are on disk and a FAILED install (build,
+ *     pack, verification or installation error) never kills the running daemon.
  *
  * PREFIX RESOLUTION: a plain `npm install -g` targets npm's configured global
  * prefix, which is NOT always where the user's `agentbridge` command resolves —
@@ -50,14 +46,13 @@ const PAIR_BASE_PORT = 4500;
 const PAIR_SLOT_STRIDE = 10;
 
 function usage() {
-  process.stderr.write(`Usage: node scripts/install-global.mjs <local|npm> [--dry-run] [--skip-plugin] [--force]
+  process.stderr.write(`Usage: node scripts/install-global.mjs local [--dry-run] [--skip-plugin] [--force]
 
 Examples:
   bun run install:global:local   # build this checkout, replace the global install, sync the Claude Code plugin
-  bun run install:global:npm     # fully replace the global install with npm latest
 
 Options:
-  --skip-plugin   local mode only: skip the Claude Code plugin sync (\`dev\`) step
+  --skip-plugin   skip the Claude Code plugin sync (\`dev\`) step
   --force         install even when active AgentBridge frontends/Codex TUIs are running
 `);
 }
@@ -503,42 +498,12 @@ function warnAboutSurvivingFrontends() {
   );
 }
 
-async function installNpm() {
-  const spec = `${packageName}@latest`;
-  const prefix = dryRun ? resolveInstallPrefix() : null;
-  if (dryRun) {
-    printDryPreflight();
-    reportPrefix(prefix);
-    printDry("npm", ["view", spec, "version"]);
-    printDry("npm", ["install", "-g", "--force", spec]);
-    printDry("node", ["scripts/install-safety.cjs", "stop-running", "--dry-run"], "  # after install succeeds — a failed `npm view` / install leaves the running daemon untouched");
-    return;
-  }
-
-  await runInstallPreflight();
-  const target = resolveInstallPrefix();
-  reportPrefix(target);
-  const env = prefixEnv(target);
-  // Validate + install BEFORE stopping anything: the old order killed every
-  // running pair before `npm view` even confirmed the registry was reachable,
-  // so an unreachable registry or a missing version caused a pointless
-  // machine-wide outage. `--force` is a full replace (no separate uninstall
-  // needed). A failure on any line below returns before stop-running, leaving
-  // the running daemon untouched — zero downtime on the failure path.
-  run("npm", ["view", spec, "version"]);
-  run("npm", ["install", "-g", "--force", spec], { envExtra: env });
-  run("node", ["scripts/install-safety.cjs", "stop-running"]);
-  process.stdout.write(`install-global: installed ${packageName} globally from npm latest\n`);
-}
-
 // Only dispatch when executed directly (so the helpers above stay importable in tests).
 const invokedDirectly =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invokedDirectly) {
   if (mode === "local" || mode === "source") {
     await installLocal();
-  } else if (mode === "npm" || mode === "registry") {
-    await installNpm();
   } else {
     usage();
     process.exit(1);

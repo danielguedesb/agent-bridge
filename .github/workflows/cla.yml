@@ -23,8 +23,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           path-to-signatures: 'signatures/cla.json'
-          path-to-document: 'https://github.com/raysonmeng/agent-bridge/blob/master/CLA.md'
+          path-to-document: 'https://github.com/danielguedesb/agent-bridge/blob/master/CLA.md'
           branch: 'cla-signatures'
-          allowlist: raysonmeng,dependabot[bot],github-actions[bot]
+          allowlist: danielguedesb,dependabot[bot],github-actions[bot]
           custom-pr-sign-comment: 'I have read the CLA Document and I hereby sign the CLA'
-          custom-notsigned-prcomment: 'Thanks for the PR! Before we can merge it, please sign our lightweight [Contributor License Agreement](https://github.com/raysonmeng/agent-bridge/blob/master/CLA.md) — it keeps the project able to offer a future commercial edition alongside the open-source one. Reply here with:'
+          custom-notsigned-prcomment: 'Thanks for the PR! Before we can merge it, please sign our lightweight [Contributor License Agreement](https://github.com/danielguedesb/agent-bridge/blob/master/CLA.md) — it keeps the project able to offer a future commercial edition alongside the open-source one. Reply here with:'

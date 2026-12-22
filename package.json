@@ -1,5 +1,6 @@
 {
-  "name": "@raysonmeng/agentbridge",
+  "name": "@danielguedesb/agentbridge",
+  "private": true,
   "version": "0.1.31",
   "description": "Run coding agents together in local terminal rooms with shared goals, optional Git worktrees and MCP or CLI messaging",
   "type": "module",
@@ -15,6 +16,7 @@
     "dist/",
     "plugins/",
     ".claude-plugin/",
+    "install.sh",
     "scripts/postinstall.cjs",
     "scripts/install-safety.cjs",
     "README.md",
@@ -36,7 +38,6 @@
     "e2e:transport": "bun scripts/e2e-codex-transport.mjs",
     "install:global": "node scripts/install-global.mjs local",
     "install:global:local": "node scripts/install-global.mjs local",
-    "install:global:npm": "node scripts/install-global.mjs npm",
     "release:bump": "node scripts/bump-version.mjs",
     "typecheck": "tsc --noEmit",
     "validate:plugin-versions": "bun scripts/check-plugin-versions.js",
@@ -45,12 +46,9 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/raysonmeng/agent-bridge.git"
+    "url": "https://github.com/danielguedesb/agent-bridge.git"
   },
-  "homepage": "https://github.com/raysonmeng/agent-bridge#readme",
-  "bugs": {
-    "url": "https://github.com/raysonmeng/agent-bridge/issues"
-  },
+  "homepage": "https://github.com/danielguedesb/agent-bridge#readme",
   "keywords": [
     "claude-code",
     "codex",

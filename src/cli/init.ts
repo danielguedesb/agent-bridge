@@ -94,7 +94,7 @@ export async function runInit(args: string[] = []) {
     console.log("  Plugin installed successfully.");
     pluginInstalled = true;
   } catch {
-    // Context-aware fallback: a global npm install (no repo build scripts)
+    // Context-aware fallback: an installed release (no repo build scripts)
     // cannot use `abg dev`, so point those users at the documented marketplace
     // steps instead. Only inside a repo checkout is `abg dev` the right path.
     // Detect context independently here so a findPackageRoot() failure above
@@ -121,7 +121,7 @@ export async function runInit(args: string[] = []) {
 }
 
 /**
- * Best-effort repo-vs-npm-global detection for the failure fallback. If the
+ * Best-effort checkout-vs-release detection for the failure fallback. If the
  * package root cannot be resolved at all (no package.json), treat it as a
  * non-repo install so the user gets the recoverable marketplace steps.
  */
@@ -135,7 +135,7 @@ function detectRepoCheckout(): boolean {
 
 /**
  * Guidance lines printed when step-4 plugin install fails. Repo checkouts can
- * recover with `<cli> dev`; global npm installs cannot (the published package
+ * recover with `<cli> dev`; installed releases cannot (the package
  * ships no build scripts), so those users get the README marketplace steps.
  * Pure + exported for unit testing.
  *

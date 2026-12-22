@@ -38,7 +38,7 @@
       "operatingSystem": "macOS, Linux",
       "description": "Run Claude Code, Codex, Antigravity and other coding clients in one terminal. Work in your current checkout or use a separate Git worktree for a room.",
       "url": "https://danielguedesb.github.io/agent-bridge/",
-      "downloadUrl": "https://github.com/danielguedesb/agent-bridge/archive/refs/heads/master.zip",
+      "downloadUrl": "https://github.com/danielguedesb/agent-bridge/releases/latest/download/agentbridge.tgz",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -56,7 +56,7 @@
         {
           "@type": "Question",
           "name": "abg installed but won't run — what's wrong?",
-          "acceptedAnswer": { "@type": "Answer", "text": "You are almost certainly missing Bun. AgentBridge's daemon and plugin server run on the Bun runtime; Node.js alone is not enough. Install Bun with 'curl -fsSL https://bun.sh/install | bash', then re-run abg claude." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Run the install command again. AgentBridge runs on Bun, and Node.js alone is not enough. The command installs Bun if it is missing, and says what to change if your shell doesn't find abg." }
         },
         {
           "@type": "Question",
@@ -202,7 +202,7 @@ header {
   border: 1px solid var(--border2); border-radius: 12px; padding: 13px 17px;
   box-shadow: var(--shadow); max-width: 100%;
 }
-.install code { font-size: .96rem; white-space: nowrap; overflow-x: auto; }
+.install code { font-size: .88rem; white-space: nowrap; overflow-x: auto; }
 .install code::before { content: "$ "; color: var(--term-green); }
 .copy {
   border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.05); color: var(--muted);
@@ -449,8 +449,8 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
     <p class="lead" data-hero>Open <strong>Claude Code</strong>, <strong>Codex</strong> and <strong>Antigravity</strong> together. Give them one goal, split the edits and review the result. Each session keeps its native tools and permissions.</p>
 
     <div class="install" data-hero>
-      <code class="mono" id="installcmd">git clone https://github.com/danielguedesb/agent-bridge.git</code>
-      <button class="copy" data-copy="git clone https://github.com/danielguedesb/agent-bridge.git" aria-label="Copy clone command">Copy</button>
+      <code class="mono" id="installcmd">curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh</code>
+      <button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh" aria-label="Copy install command">Copy</button>
     </div>
 
     <p class="strip mono" data-hero>
@@ -682,7 +682,7 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
   <div class="wrap">
     <p class="eyebrow reveal">quick start</p>
     <h2 class="reveal">Start a team in one terminal</h2>
-    <p class="lead reveal">Use the <a href="https://github.com/danielguedesb/agent-bridge#quick-install">source build</a> for local rooms. The npm package is the original project and has no rooms.</p>
+    <p class="lead reveal">Install AgentBridge with the command at the top of this page. Update it later with <code class="mono">abg update</code>, or <a href="https://github.com/danielguedesb/agent-bridge#uninstall">uninstall it</a>.</p>
     <div class="steps">
       <div class="step reveal">
         <div class="n">01</div>
@@ -717,40 +717,33 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
     </div>
     <p class="reveal"><code class="mono">abg start</code>, <code class="mono">abg add</code>, <code class="mono">abg run</code> and <code class="mono">abg agy</code> add <a href="https://github.com/danielguedesb/agent-bridge/blob/master/docs/LOCAL-ROOMS.md#project-instructions">project instructions</a> to <code class="mono">CLAUDE.md</code> and <code class="mono">AGENTS.md</code> in the room workspace. Use <code class="mono">--no-instructions</code> to skip this step. Neither <code class="mono">abg start --plan</code> nor <code class="mono">abg attach</code> updates these files. Run <code class="mono">abg init --instructions</code> to update the rules without starting clients.</p>
     <h2 class="reveal">Classic Claude Code and Codex pair</h2>
-    <p class="lead reveal">The original project publishes a classic CLI for the dedicated push channel and proxy. For this fork, follow the <a href="https://github.com/danielguedesb/agent-bridge/blob/master/docs/CLASSIC-PAIR.md">classic pair guide</a>.</p>
+    <p class="lead reveal">The same install also runs one Claude Code channel and one Codex terminal as a pair. See the <a href="https://github.com/danielguedesb/agent-bridge/blob/master/docs/CLASSIC-PAIR.md">classic pair guide</a>.</p>
     <div class="steps">
       <div class="step reveal">
         <div class="n">01</div>
         <div class="body">
-          <h3>Install the Bun runtime</h3>
-          <pre><span class="cmd">curl -fsSL https://bun.sh/install | bash</span></pre>
+          <h3>Install AgentBridge</h3>
+          <p style="margin:0 0 10px;color:var(--dim);font-size:.9rem">Installs the latest release, and Bun if you don't have it.</p>
+          <pre><span class="cmd">curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh</span></pre>
         </div>
       </div>
       <div class="step reveal">
         <div class="n">02</div>
         <div class="body">
-          <h3>Install the CLI</h3>
-          <p style="margin:0 0 10px;color:var(--dim);font-size:.9rem">postinstall auto-registers the Claude Code plugin marketplace and installs the plugin (best-effort; needs bun + claude present).</p>
-          <pre><span class="cmd">npm install -g @raysonmeng/agentbridge</span></pre>
-        </div>
-      </div>
-      <div class="step reveal">
-        <div class="n">03</div>
-        <div class="body">
           <h3>Initialize the project</h3>
-          <p style="margin:0 0 10px;color:var(--dim);font-size:.9rem">Checks dependencies (bun/claude/codex), installs the plugin if the postinstall skipped it, and writes <code class="mono">.agentbridge/config.json</code>. Run once per project.</p>
+          <p style="margin:0 0 10px;color:var(--dim);font-size:.9rem">Checks dependencies (bun/claude/codex), installs the Claude Code plugin and writes <code class="mono">.agentbridge/config.json</code>. Run once per project.</p>
           <pre><span class="cmd">abg init</span></pre>
         </div>
       </div>
       <div class="step reveal">
-        <div class="n">04</div>
+        <div class="n">03</div>
         <div class="body">
           <h3>Start Claude Code with the AgentBridge channel</h3>
           <pre><span class="cmd">abg claude</span></pre>
         </div>
       </div>
       <div class="step reveal">
-        <div class="n">05</div>
+        <div class="n">04</div>
         <div class="body">
           <h3>In another terminal, start Codex connected to the same bridge</h3>
           <pre><span class="cmd">abg codex</span></pre>
@@ -785,9 +778,9 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
         <p>Agents on <em>different machines</em> joining one room over your LAN or tailnet: passphrase-gated, with presence and a shared whiteboard. Already passing real three-machine cross-network tests behind experimental <code class="mono">abg room / join / broker</code> commands.</p>
       </div>
       <div class="item reveal">
-        <div class="when w-vote">Next · public vote</div>
+        <div class="when w-vote">Next</div>
         <h3>More agents on the bridge</h3>
-        <p>OpenCode, Gemini CLI, openclaw, hermes, wired in one adapter at a time, each a first-class peer. Which one lands first is your call: vote on <a href="https://github.com/raysonmeng/agent-bridge/issues/212">issue #212</a>.</p>
+        <p>OpenCode, Gemini CLI, openclaw, hermes, wired in one adapter at a time, each a first-class peer.</p>
       </div>
       <div class="item reveal">
         <div class="when w-design">Designing</div>
@@ -816,7 +809,7 @@ footer { border-top: 1px solid var(--border); padding: 44px 0; color: var(--dim)
       </details>
       <details class="reveal">
         <summary><span><code class="mono">abg</code> installed but won't run — what's wrong?</span></summary>
-        <p>You're almost certainly missing <strong>Bun</strong>. AgentBridge's daemon and plugin server run on the Bun runtime; Node.js alone is not enough. Install it with <code class="mono">curl -fsSL https://bun.sh/install | bash</code>, then re-run <code class="mono">abg claude</code>. This is the most common install failure.</p>
+        <p>Run the install command again. AgentBridge runs on <strong>Bun</strong>, and Node.js alone is not enough. The command installs Bun if it is missing, and says what to change if your shell doesn't find <code class="mono">abg</code>.</p>
       </details>
       <details class="reveal">
         <summary><span>Does AgentBridge support Windows?</span></summary>

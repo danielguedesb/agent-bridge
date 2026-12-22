@@ -10,7 +10,6 @@ import {
 } from "../../scripts/install-global.mjs";
 
 const SCRIPT = join(process.cwd(), "scripts/install-global.mjs");
-const PACKAGE_NAME = "@raysonmeng/agentbridge";
 
 /**
  * Run the REAL (non-dry-run) installer with `npm`/`node`/`bun` stubbed onto PATH.
@@ -18,8 +17,7 @@ const PACKAGE_NAME = "@raysonmeng/agentbridge";
  * command sequence AND prove a configured failure aborts BEFORE stop-running.
  *
  * `failWhen` is a substring matched against the joined argv of each stub call;
- * the matching call (and only it) exits non-zero, simulating e.g. an
- * unreachable registry (`npm view ...`) or a failed install.
+ * the matching call (and only it) exits non-zero, simulating a failed build or install.
  *
  * stop-running is observable because install-safety's stop spawns the real CLI:
  * we additionally stub it by matching `install-safety.cjs stop-running` and
@@ -206,7 +204,7 @@ describe("scripts/install-global.mjs", () => {
   });
 
   test("dry-run output includes the active-session preflight as the first plan step", () => {
-    const res = runDry("npm");
+    const res = runDry("local");
     expect(res.status).toBe(0);
     const lines = res.stdout
       .split("\n")
@@ -214,7 +212,7 @@ describe("scripts/install-global.mjs", () => {
       .filter(Boolean);
     expect(lines[0]).toContain("preflight");
     expect(lines[0]).toContain("--force");
-    expect(lines.findIndex((line) => line.startsWith("$ npm view"))).toBeGreaterThan(0);
+    expect(lines.findIndex((line) => line.startsWith("$ bun run prepublishOnly"))).toBeGreaterThan(0);
   });
 
   test("local mode --skip-plugin omits the plugin sync step (stop-running still last)", () => {
@@ -230,75 +228,14 @@ describe("scripts/install-global.mjs", () => {
     expect(stopIdx).toBeGreaterThan(installIdx);
   });
 
-  test("npm mode verifies the registry and installs BEFORE stopping the running daemon", () => {
-    // Ordering contract (P1): a failed `npm view` (registry unreachable / version
-    // missing) or a failed install must leave the running daemon untouched, so
-    // stop-running runs LAST — after both validation and install succeed.
-    const commands = dryRunCommands("npm");
-    expect(commands).toEqual([
-      `$ npm view ${PACKAGE_NAME}@latest version`,
-      `$ npm install -g --force ${PACKAGE_NAME}@latest`,
-      "$ node scripts/install-safety.cjs stop-running --dry-run  # after install succeeds — a failed `npm view` / install leaves the running daemon untouched",
-    ]);
-    // stop-running must be the LAST step (after view + install).
-    expect(commands[commands.length - 1]).toContain("stop-running");
-    const viewIdx = commands.findIndex((l) => l.startsWith("$ npm view"));
-    const installIdx = commands.findIndex((l) => l.startsWith("$ npm install -g --force"));
-    const stopIdx = commands.findIndex((l) => l.includes("stop-running"));
-    expect(viewIdx).toBe(0);
-    expect(stopIdx).toBeGreaterThan(installIdx);
-  });
-
-  // --- Behavioral failure-path tests: a FAILED install must NOT touch the
-  //     running daemon (zero downtime on the failure path). These run the REAL
-  //     installer with stubbed npm/node/bun and assert stop-running never fired.
-
-  test("npm mode: a failed `npm view` aborts BEFORE stop-running (daemon untouched)", () => {
-    const { status, record } = runRealWithStubs("npm", [], "view");
-    expect(status).not.toBe(0); // the installer propagates the failure
-    // npm view was attempted...
-    expect(record.some((l) => l.startsWith("npm view"))).toBe(true);
-    // ...but install and stop-running never ran.
-    expect(record.some((l) => l.startsWith("npm install"))).toBe(false);
-    expect(recordHasStop(record)).toBe(false);
-  });
-
-  test("npm mode: active sessions in non-TTY abort BEFORE npm view unless --force is passed", () => {
-    const activePs = "501 /usr/local/bin/codex --enable tui_app_server --remote ws://127.0.0.1:4501\n";
-    const { status, record, stderr } = runRealWithStubs("npm", [], "", activePs);
-
-    expect(status).toBe(1);
-    expect(record).toEqual(["ps -axo pid=,command="]);
-    expect(record.some((l) => l.startsWith("npm view"))).toBe(false);
-    expect(recordHasStop(record)).toBe(false);
-    expect(stderr).toContain("--force");
-
-    const forced = runRealWithStubs("npm", ["--force"], "", activePs);
-    expect(forced.status).toBe(0);
-    expect(forced.record.some((l) => l.startsWith("npm view"))).toBe(true);
-    expect(recordHasStop(forced.record)).toBe(true);
-  });
-
-  test("npm mode: a failed `npm install` aborts BEFORE stop-running (daemon untouched)", () => {
-    const { status, record } = runRealWithStubs("npm", [], "install -g --force");
-    expect(status).not.toBe(0);
-    expect(record.some((l) => l.startsWith("npm view"))).toBe(true);
-    expect(record.some((l) => l.startsWith("npm install"))).toBe(true);
-    expect(recordHasStop(record)).toBe(false);
-  });
-
-  test("npm mode: full success runs stop-running LAST, after view + install", () => {
-    const { status, record } = runRealWithStubs("npm", [], "");
-    expect(status).toBe(0);
-    const viewIdx = record.findIndex((l) => l.startsWith("npm view"));
-    const installIdx = record.findIndex((l) => l.startsWith("npm install"));
-    const stopIdx = record.findIndex(
-      (l) => l.includes("install-safety.cjs stop-running") || l.includes("kill --all"),
-    );
-    expect(viewIdx).toBeGreaterThanOrEqual(0);
-    expect(installIdx).toBeGreaterThan(viewIdx);
-    expect(stopIdx).toBeGreaterThan(installIdx);
-  });
+  for (const mode of ["npm", "registry"]) {
+    test(`rejects retired ${mode} mode before running any commands`, () => {
+      const { status, stderr, record } = runRealWithStubs(mode, ["--force"], "");
+      expect(status).toBe(1);
+      expect(stderr).toContain("Usage:");
+      expect(record).toEqual([]);
+    });
+  }
 
   test("local mode: a failed build (prepublishOnly) aborts BEFORE stop-running", () => {
     const { status, record } = runRealWithStubs("local", ["--skip-plugin"], "run prepublishOnly");
@@ -348,11 +285,11 @@ describe("scripts/install-global.mjs", () => {
     expect(record.some((l) => l.startsWith("npm uninstall"))).toBe(false);
   });
 
-  test("package.json exposes one-line local and npm install commands", () => {
+  test("package.json exposes only local checkout install commands", () => {
     const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf-8"));
     expect(pkg.scripts["install:global"]).toBe("node scripts/install-global.mjs local");
     expect(pkg.scripts["install:global:local"]).toBe("node scripts/install-global.mjs local");
-    expect(pkg.scripts["install:global:npm"]).toBe("node scripts/install-global.mjs npm");
+    expect(pkg.scripts["install:global:npm"]).toBeUndefined();
     expect(pkg.files).toContain("scripts/install-safety.cjs");
   });
 

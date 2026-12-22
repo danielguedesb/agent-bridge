@@ -1790,7 +1790,7 @@ var BUILD_INFO = Object.freeze({
   commit: defineString("6eb2c3e", "source"),
   bundle: defineBundle("plugin"),
   contractVersion: defineNumber(1, CONTRACT_VERSION),
-  codeHash: defineString("da52986ea6b8", "source")
+  codeHash: defineString("f6824288d7dc", "source")
 });
 function daemonStatusBuildInfo() {
   return { ...BUILD_INFO };

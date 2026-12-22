@@ -1640,7 +1640,8 @@ if (id === "claude") {
     const session = { id: "probe", pid: 1, socket, mode: "terminal" as const };
     const lines = Array.from({ length: 13 }, (_, i) => "line-" + i);
     let answer = (_: Socket) => {};
-    const server = createServer(client => { client.on("error", () => {}); answer(client); });
+    // Like a real terminal, it reads the question first. Otherwise Bun 1.3 never closes the connection.
+    const server = createServer(client => { client.on("error", () => {}); client.once("data", () => answer(client)); });
     await new Promise<void>(done => server.listen(socket, done));
     try {
       answer = client => { client.end(lines.join("\n")); };

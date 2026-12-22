@@ -37,7 +37,7 @@
   <h1>AgentBridge quick reference</h1>
   <p class="sub">See the <a href="manual-en.md">user manual</a> for detailed steps.</p>
   <h2>Start a local team</h2>
-  <p>After the <a href="../../README.md#quick-install">source build</a>, run <code>abg start</code> in a new project to open <code>main</code> in your current checkout. Existing rooms keep their location. Use <code>abg start --room default</code> to reopen an older room named <code>default</code>.</p>
+  <p>After you <a href="../../README.md#install">install AgentBridge</a>, run <code>abg start</code> in a new project to open <code>main</code> in your current checkout. Existing rooms keep their location. Use <code>abg start --room default</code> to reopen an older room named <code>default</code>.</p>
   <p>Press <strong>N</strong> on the dashboard and enter a name to start another room in place. Rooms in one checkout share the branch and edits. For a <a href="../LOCAL-ROOMS.md#working-copies-and-permissions">separate Git worktree</a>, use <code>abg start --room review --worktree</code>. Specifying <code>--base HEAD</code> also creates a worktree from the current commit.</p>
   <pre>abg start --room potato claude codex agy agy
 abg add --room potato agy</pre>
@@ -49,8 +49,8 @@ abg add --room potato agy</pre>
   <p>Without a launch goal, additional interactive Claude Code, Codex and Antigravity clients start when opened or assigned work. A first assignment prompts the new client to read its inbox. After that, AgentBridge <a href="../LOCAL-ROOMS.md#when-clients-start">reminds an idle client</a> that it has mail.</p>
   <p><code>abg start</code>, <code>abg add</code>, <code>abg run</code> and <code>abg agy</code> update <code>CLAUDE.md</code> and <code>AGENTS.md</code> in the room workspace. Add <code>--no-instructions</code> to skip this. Neither <code>abg start --plan</code> nor <code>abg attach</code> updates these files. Run <a href="../LOCAL-ROOMS.md#project-instructions"><code>abg init --instructions</code></a> to update the rules without starting clients.</p>
   <h2>Start the classic pair</h2>
-  <p>Install Bun 1.3.11 or newer and both clients. Run the setup commands from the project directory.</p>
-  <pre>npm install -g @raysonmeng/agentbridge
+  <p>Install and sign in to both clients. Run the setup commands from the project directory. <code>abg update</code> installs the latest release later.</p>
+  <pre>curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh
 abg init
 abg claude --safe    <span class="c"># terminal 1</span>
 abg codex --safe     <span class="c"># terminal 2</span></pre>
