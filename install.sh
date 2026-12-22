@@ -9,6 +9,7 @@
 set -eu
 
 releases=${AGENTBRIDGE_RELEASES:-https://github.com/danielguedesb/agent-bridge/releases}
+uninstall=https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/uninstall.sh
 package=@danielguedesb/agentbridge
 needs=1.3.11
 
@@ -26,7 +27,8 @@ main() {
 
   cd / # Away from any project with its own Bun settings.
   user_path=$PATH
-  PATH=$PATH:${BUN_INSTALL:-$HOME/.bun}/bin
+  bin=${BUN_INSTALL:-$HOME/.bun}/bin
+  PATH=$PATH:$bin
   before=$(command -v abg || :)
   in_profile=
   if ! command -v bun >/dev/null; then
@@ -48,11 +50,27 @@ main() {
   fi
   echo "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || fail "Found no release to install at $releases"
 
+  # Bun before 1.4.4 would replace another program without a word.
+  for file in "$bin/abg" "$bin/agentbridge"; do
+    if [ -f "$file" ] && [ ! -L "$file" ] && ! grep -q agentbridge "$file"; then
+      fail "$file is another program. Move it to another folder, then install again."
+    fi
+  done
+
   echo "Installing AgentBridge $version..."
   # With the name and an address of its own for each version, Bun replaces the
   # package only after a complete download.
-  log=$(bun add -g "$package@$releases/download/v$version/agentbridge.tgz" 2>&1) ||
+  log=$(bun add -g "$package@$releases/download/v$version/agentbridge.tgz" 2>&1) || {
+    case $log in
+      # Bun 1.4.4 and newer don't replace a command that something else put in their folder.
+      *EEXIST*)
+        fail "$log" "There is another abg or agentbridge in $(bun pm bin -g 2>/dev/null)." \
+          "If it is an older AgentBridge, this removes it and closes all rooms:" "  curl -fsSL $uninstall | sh" \
+          "If it is another program, move it to another folder. Then install again."
+        ;;
+    esac
     fail "$log" "Could not install AgentBridge $version. Check your connection and try again."
+  }
   bin=$(bun pm bin -g 2>/dev/null)
   runs=$("$bin/abg" --version 2>&1) || :
   [ "$runs" = "agentbridge v$version" ] || fail "AgentBridge $version was installed, but $bin/abg --version says:" "$runs"
@@ -66,7 +84,8 @@ main() {
     echo "  export PATH=\"$bin:\$PATH\""
   elif ! [ "$found" -ef "$bin/abg" ]; then
     echo "Done, but your shell still finds another abg first: $found"
-    echo "Remove that one, or put $bin first in your PATH."
+    echo "Put $bin first in your PATH. Or close all rooms and remove every AgentBridge with this command, then install again:"
+    echo "  curl -fsSL $uninstall | sh"
   elif [ -n "$before" ]; then
     echo "Done. Agents that are running keep the old version until you restart them."
   else

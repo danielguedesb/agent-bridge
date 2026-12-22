@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { VERSION } from "../project";
@@ -45,7 +45,15 @@ function pack(version: string, name = PACKAGE, real = false) {
   const folder = join(work, `${name.replace("/", "-")}-${version}`);
   const cli = join(folder, "dist/cli.js");
   if (real) bun(["build", join(ROOT, "src/cli.ts"), "--target", "bun", "--outfile", cli], ROOT);
-  else executable(cli, `#!/usr/bin/env bun\nconsole.log("agentbridge v${version}");\n`);
+  else {
+    // While the home folder has a file "kill-fails", it ends with the code in there.
+    executable(cli, `#!/usr/bin/env bun
+const kill = process.argv.slice(2).join(" ") === "kill --all";
+console.log(kill ? "v${version} stops everything" : "agentbridge v${version}");
+const fails = process.env.HOME + "/kill-fails";
+if (kill && require("fs").existsSync(fails)) process.exit(Number(require("fs").readFileSync(fails)));
+`);
+  }
   cpSync(join(ROOT, "install.sh"), join(folder, "install.sh"));
   writeFileSync(join(folder, "package.json"), JSON.stringify({ name, version, bin: { agentbridge: "dist/cli.js", abg: "dist/cli.js" } }));
   const file = `${folder}.tgz`;
@@ -53,8 +61,10 @@ function pack(version: string, name = PACKAGE, real = false) {
   return { folder, file };
 }
 
+let original: ReturnType<typeof pack>;
 beforeAll(() => {
   for (const version of ["1.0.0", "1.1.0"]) state.releases[version] = pack(version).file;
+  original = pack("0.1.31", "@raysonmeng/agentbridge");
 });
 afterAll(() => {
   server.stop();
@@ -108,7 +118,7 @@ exec "${process.execPath}" "$@"
 
   test("takes over from a checkout that `bun link` registered, and leaves its files alone", async () => {
     const { run, install, version } = newHome();
-    const { folder } = pack("0.1.31", "@raysonmeng/agentbridge");
+    const { folder } = original;
     expect((await run(["sh", "-c", `cd "${folder}" && bun link`])).code).toBe(0);
     expect(await version()).toBe("agentbridge v0.1.31");
     state.latest = "1.1.0";
@@ -165,6 +175,24 @@ exec "${process.execPath}" "$@"
     symlinkSync(join(home, "npm/abg"), join(home, "room/abg"));
     const inRoom = await run(["env", `AGENTBRIDGE_CLI=${home}/npm/abg`, ...INSTALL], `${home}/room:${home}/.bun/bin:${home}/runtime:/usr/bin:/bin`);
     expect(inRoom).toEqual({ code: 0, output: "Installing AgentBridge 1.1.0...\nDone. Agents that are running keep the old version until you restart them.\n" });
+
+    executable(join(home, "blocked/bun"), `#!/bin/sh
+if [ "$1" = add ]; then echo "error: failed to link ${PACKAGE}: EEXIST"; exit 1; fi
+exec "${process.execPath}" "$@"
+`);
+    const blocked = await install(`${home}/blocked:${home}/.bun/bin:/usr/bin:/bin`);
+    expect(blocked.code).toBe(1);
+    expect(blocked.output).toContain(`EEXIST\nThere is another abg or agentbridge in ${home}/.bun/bin.\n`);
+    expect(blocked.output).toMatch(/closes all rooms:\n  curl -fsSL https:.*\/uninstall\.sh \| sh\nIf it is another program, .*\n$/);
+  });
+
+  test("never replaces another program in Bun's folder", async () => {
+    const { home, install } = newHome();
+    state.latest = "1.1.0";
+    const mine = join(home, ".bun/bin/agentbridge");
+    executable(mine, "#!/bin/sh\necho mine\n");
+    expect(await install()).toEqual({ code: 1, output: `${mine} is another program. Move it to another folder, then install again.\n` });
+    expect(readFileSync(mine, "utf-8")).toBe("#!/bin/sh\necho mine\n");
   });
 
   test("fails with a reason and keeps the version that works", async () => {
@@ -192,6 +220,139 @@ exec "${process.execPath}" "$@"
     expect(old).toEqual({ code: 1, output: "AgentBridge needs Bun 1.3.11 or newer. You have 1.2.0. Update it with: bun upgrade\n" });
 
     expect(await version()).toBe("agentbridge v1.0.0");
+  });
+});
+
+describe("uninstall.sh", () => {
+  const UNINSTALL = ["sh", join(ROOT, "uninstall.sh")];
+  const REMOVED = "Removed AgentBridge. Your projects and the data of your rooms are still there.\n";
+  const REMOVED_LINK = () => `${REMOVED}So is the checkout in ${realpathSync(original.folder)}. Delete it if you don't need it.\n`;
+
+  /**
+   * A home that also has npm, with its own folder for global packages. Its PATH
+   * leads to single tools and never to a folder outside: uninstall.sh cleans every
+   * folder there, and next to the real npm there may be a real AgentBridge.
+   */
+  function withNpm() {
+    const { home, run, install } = newHome();
+    for (const tool of ["npm", "node", "sh", "env", "find", "grep", "readlink", "rm"]) symlinkSync(Bun.which(tool)!, join(home, "runtime", tool));
+    const here = (command: string[]) => run(command, `${home}/.bun/bin:${home}/npm/bin:${home}/runtime`);
+    return {
+      home, run, here, install,
+      uninstall: () => here(UNINSTALL),
+      npm: async (folder: string) => expect((await here(["npm", "install", "-g", "--offline", "--prefix", join(home, folder), original.file])).code).toBe(0),
+      link: async () => expect((await here(["sh", "-c", `cd "${original.folder}" && bun link`])).code).toBe(0),
+      /** The plugin as Claude Code records it, and a `claude` that can remove it. */
+      plugin: () => {
+        const registry = join(home, ".claude/plugins/known_marketplaces.json");
+        mkdirSync(dirname(registry), { recursive: true });
+        writeFileSync(registry, '{ "agentbridge": {} }');
+        return () => executable(join(home, "runtime/claude"), `#!/bin/sh\n[ "$*" = "plugin marketplace remove agentbridge" ] && echo "{}" >"${registry}"\n`);
+      },
+      /** Everything with our name, except in Bun's download cache. */
+      left: async () => (await here(["find", home, "(", "-name", "abg", "-o", "-name", "agentbridge", ")", "-not", "-path", "*/install/cache/*"])).output,
+    };
+  }
+
+  test("removes a release, the checkout that it took over from, an npm copy and the plugin", async () => {
+    const { install, uninstall, npm, link, plugin, left } = withNpm();
+    state.latest = "1.0.0";
+    await link();
+    expect((await install()).code).toBe(0);
+    await npm("npm");
+    plugin()();
+    expect(await uninstall()).toEqual({
+      code: 0,
+      output: `v1.0.0 stops everything\nv0.1.31 stops everything\nv0.1.31 stops everything\n${REMOVED_LINK()}Removed the Claude Code plugin.\n`,
+    });
+    expect(await left()).toBe("");
+    expect(existsSync(join(original.folder, "dist/cli.js"))).toBe(true);
+    expect(await uninstall()).toEqual({ code: 0, output: "AgentBridge is not installed.\n" });
+  });
+
+  test("makes room for a release where npm used Bun's folder, and finds a second folder of Bun", async () => {
+    const { home, run, here, install, npm, left } = withNpm();
+    state.latest = "1.0.0";
+    await npm(".bun");
+    await install(); // Bun 1.4.4 and newer refuse this. Older ones replace the command.
+    expect((await run(["env", `BUN_INSTALL=${home}/other bun`, ...INSTALL])).output).toStartWith("Installing AgentBridge 1.0.0...\nDone");
+    const removed = await here(["env", `PATH=${home}/other bun/bin:${home}/runtime`, ...UNINSTALL]);
+    expect(removed.output).toEndWith(REMOVED);
+    expect(await left()).toBe("");
+    expect(await install()).toEqual({ code: 0, output: "Installing AgentBridge 1.0.0...\nDone. Go to a project and run: abg start\n" });
+  });
+
+  test("works in every shell, also when the checkout is gone", async () => {
+    for (const shell of ["bash", "dash", "zsh"].filter((name) => Bun.which(name))) {
+      const { home, here, left } = withNpm();
+      const checkout = join(home, "checkout");
+      cpSync(original.folder, checkout, { recursive: true });
+      expect((await here(["sh", "-c", `cd "${checkout}" && bun link`])).code).toBe(0);
+      renameSync(checkout, join(home, "moved"));
+      expect({ shell, ...(await here([Bun.which(shell)!, UNINSTALL[1]!])) }).toEqual({ shell, code: 0, output: REMOVED });
+      expect(await left()).toBe("");
+    }
+  });
+
+  test("never runs or removes another program with one of the names", async () => {
+    const mine = '#!/bin/sh\necho "$*" >>~/calls\n';
+    for (const [folder, command] of [["npm", "abg"], [".bun", "agentbridge"]] as const) {
+      const { home, install, uninstall, npm, link, left } = withNpm();
+      state.latest = "1.0.0";
+      // In the folder of a copy, npm or Bun would delete it.
+      if (folder === "npm") await npm(folder);
+      else expect((await install()).code).toBe(0);
+      const taken = join(home, folder, "bin", command);
+      rmSync(taken);
+      executable(taken, mine);
+      const before = await left();
+      expect(await uninstall()).toEqual({ code: 1, output: `${taken} isn't part of AgentBridge, but would be deleted with it. Move it to another folder, then run this again.\n` });
+      expect(await left()).toBe(before);
+
+      // Also when it is a link that leads nowhere right now.
+      const other = join(home, "runtime", command);
+      renameSync(taken, other);
+      symlinkSync(join(home, "not mounted"), taken);
+      expect((await uninstall()).output).toStartWith(`${taken} isn't part of AgentBridge`);
+      rmSync(taken);
+
+      // In a folder of its own, it stays.
+      await link();
+      const unknown = `Your shell finds ${other}, which this script doesn't know. If it is AgentBridge, remove it the way you installed it.\n`;
+      const { code, output } = await uninstall();
+      expect(output).toEndWith(REMOVED_LINK() + unknown);
+      expect(code).toBe(0);
+      expect(await uninstall()).toEqual({ code: 0, output: unknown });
+      expect(await left()).toBe(`${other}\n`);
+      expect(readFileSync(other, "utf-8")).toBe(mine);
+      expect(existsSync(join(home, "calls"))).toBe(false);
+    }
+  });
+
+  test("stops with the next step inside a room, when something still runs and when the plugin stays", async () => {
+    const { home, here, uninstall, npm, plugin, left } = withNpm();
+    await npm("npm");
+    const before = await left();
+    for (const name of ["AGENTBRIDGE_TEAM_SESSION", "AGENTBRIDGE_CLI"]) {
+      const inRoom = await here(["env", `${name}=x`, ...UNINSTALL]);
+      expect(inRoom).toEqual({ code: 1, output: "This closes every room, also the one you are in. Run it in a terminal outside AgentBridge.\n" });
+    }
+
+    writeFileSync(join(home, "kill-fails"), "2");
+    expect(await uninstall()).toEqual({ code: 1, output: "v0.1.31 stops everything\nCould not close everything, see above. Close what is left, then run this again.\n" });
+    expect(await left()).toBe(before);
+
+    // A copy that is broken in another way must not stay forever.
+    writeFileSync(join(home, "kill-fails"), "1");
+    const addClaude = plugin();
+    const { code, output } = await uninstall();
+    expect(output).toContain("Could not check for open rooms, see above. If an agent still runs, end its process yourself.\n");
+    expect(output).toContain(REMOVED);
+    expect(output).toEndWith("Could not remove the Claude Code plugin. Run this yourself:\n  claude plugin marketplace remove agentbridge\n");
+    expect(code).toBe(1);
+    expect(await left()).toBe("");
+    addClaude();
+    expect(await uninstall()).toEqual({ code: 0, output: "Removed the Claude Code plugin.\n" });
   });
 });
 

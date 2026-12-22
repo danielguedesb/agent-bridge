@@ -22,6 +22,17 @@ You need macOS or Linux and at least one of `claude`, `codex` or `agy`, signed i
 
 Don't install it from npm. The package `@raysonmeng/agentbridge` is the original project and has no rooms.
 
+### Coming from the original project?
+
+Remove it first, however you installed it. The first command also closes what is still running.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/uninstall.sh | sh
+curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/install.sh | sh
+```
+
+Your projects can stay as they are: `abg start` updates their AgentBridge sections. For the [classic pair](docs/CLASSIC-PAIR.md), run `abg init` in the project once more. It sets up the Claude Code plugin again.
+
 ### Update
 
 ```bash
@@ -33,15 +44,13 @@ Agents that are running keep the old version until you restart them.
 ### Uninstall
 
 ```bash
-abg kill all
-bun remove -g @danielguedesb/agentbridge
+curl -fsSL https://raw.githubusercontent.com/danielguedesb/agent-bridge/master/uninstall.sh | sh
 ```
 
-The first command stops every room. These stay until you delete them:
+[The script](uninstall.sh) closes every room, then removes AgentBridge and its Claude Code plugin. It finds every copy on your `PATH`: this one, the original, one from npm and a checkout that used `bun link`. If you switch between versions of Node, such as with `nvm`, run it once with each. These stay until you delete them:
 
 - **Room data:** `~/Library/Application Support/AgentBridge` on macOS, `~/.local/state/agentbridge` on Linux. Rooms that you started with `--worktree` keep their working copy there too, so save that work first.
-- **Project files:** the section between `AgentBridge:start` and `AgentBridge:end` in `CLAUDE.md` and `AGENTS.md`.
-- **Claude Code plugin:** only if you set up the classic pair. [Remove it](docs/CLASSIC-PAIR.md#manual-plugin-install) with `claude`.
+- **Project files:** the section between `AgentBridge:start` and `AgentBridge:end` in `CLAUDE.md` and `AGENTS.md`, and the folder `.agentbridge` if you ran `abg init`.
 - **Bun:** if nothing else needs it, delete `~/.bun` and its lines in your shell profile.
 
 ## Quick start
@@ -124,7 +133,7 @@ Facts for an LLM that installs, runs or explains AgentBridge.
 
 **To install it and open a room for the user:**
 
-1. Remember the user's project folder. If `command -v abg || command -v agentbridge` finds something, ask before you replace it.
+1. Remember the user's project folder. If `command -v abg || command -v agentbridge` finds something, ask before you replace it. An `abg --version` below 0.2.0 is the original project or an old checkout. Remove it first with the command under "Uninstall".
 2. Run the command under "Install". It prints the version that it installs, and its last lines say what is left to do. In the same shell you may need `export PATH="$HOME/.bun/bin:$PATH"`. Then `abg --version` must print that version. If it doesn't, another `abg` comes first in `PATH`.
 3. Go back to the project folder and run `abg start --plan`. It prints JSON, creates no room and starts no client. Check `cwd`, and tell the user what would start: `clients` is the whole team, `launch` the agents that are missing now.
 4. Ask the user to run `abg start` in their own terminal. The dashboard and the first trust and login prompts need a person. If the user wants you to start it, make sure that `AGENTBRIDGE_SAFE` isn't set to `0`, run `abg start --detach` and tell them to open it with `abg attach`.
@@ -132,6 +141,7 @@ Facts for an LLM that installs, runs or explains AgentBridge.
 **Ask the user first** before each of these:
 
 - `abg stop` and `abg kill` end running work. `abg kill` stops the rooms and classic pairs that belong to the current folder. `abg kill all` stops those of every folder. Clients that you started in their own terminals keep running.
+- The command under "Uninstall" closes every room and removes every copy of AgentBridge.
 - `bun run install:global` in a checkout does the same as `abg kill all` at the end. For an update, use `abg update`. It stops nothing.
 - `AGENTBRIDGE_SAFE=0` asks for full access, so most approval prompts disappear.
 

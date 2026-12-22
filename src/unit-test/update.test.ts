@@ -34,12 +34,16 @@ describe("the fork stands on its own", () => {
   const read = (path: string) => readFileSync(join(ROOT, path), "utf-8");
   const manifest = JSON.parse(read("package.json"));
 
-  test("install.sh names the same project and package as package.json", () => {
+  test("install.sh and uninstall.sh name the same project and package as package.json", () => {
     const script = read("install.sh");
     expect(script).toContain(`:-${PROJECT_URL}/releases}`);
     expect(script).toContain(`package=${manifest.name}\n`);
     expect(script).toContain(`needs=${manifest.engines.bun.replace(">=", "")}\n`);
     expect(script).toContain(`https://raw.githubusercontent.com/${PROJECT}/master/install.sh`);
+    const uninstall = `https://raw.githubusercontent.com/${PROJECT}/master/uninstall.sh`;
+    expect(script).toContain(`uninstall=${uninstall}\n`);
+    for (const file of ["uninstall.sh", "README.md"]) expect(read(file)).toContain(`curl -fsSL ${uninstall} | sh\n`);
+    expect(read("uninstall.sh")).toContain(`for name in ${manifest.name} `);
   });
 
   test("nothing that installs, updates or ships leads to the original project", () => {
